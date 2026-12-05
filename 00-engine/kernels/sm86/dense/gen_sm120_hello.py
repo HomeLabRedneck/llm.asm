@@ -84,6 +84,12 @@ def qmd_fields(hdr):
 
 def main():
     ptxas, hdr, outp = sys.argv[1:4]
+    if len(sys.argv) == 6:
+        # Translated mode: kernel bytes from sm120.py, no ptxas involved.
+        text, regs = open(sys.argv[4], "rb").read(), int(sys.argv[5])
+        param_off, param_size = 0x380, 12
+        emit(hdr, outp, text, regs, param_off, param_size)
+        return
     with tempfile.TemporaryDirectory() as d:
         src, cub = os.path.join(d, "hello.ptx"), os.path.join(d, "hello.cubin")
         open(src, "w").write(PTX)
@@ -102,7 +108,10 @@ def main():
             _, param_off, param_size = struct.unpack_from("<IHH", p)
     assert regs is not None and param_off is not None, (regs, param_off)
     assert stack == 0, f"kernel needs local memory ({stack} B); not configured in Phase 0"
+    emit(hdr, outp, text, regs, param_off, param_size)
 
+
+def emit(hdr, outp, text, regs, param_off, param_size):
     F = qmd_fields(hdr)
     q = bytearray(384)
     def put(name, v):
