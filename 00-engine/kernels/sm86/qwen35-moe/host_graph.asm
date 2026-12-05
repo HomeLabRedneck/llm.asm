@@ -2380,6 +2380,25 @@ emit_one_layer:
     mov [args+0x20],eax
     ARG64_AT 0x28,[sqkv]            ; gate = first half of each row
     ARG64_AT 0x30,[sup]
+    ; The f32 copy is only read by a non-IMMA down projection: skip it when down is IMMA
+    ; (same tests as emit_fast_gemv's IMMA path; batch, ffwidth and inplace hold here).
+    mov rax,[r13+DDW]
+    cmp dword [rax+tensor.type],8
+    jne .gu_keep_f32
+    cmp qword [rax+tensor.imma],0
+    je .gu_keep_f32
+    cmp byte [use_imma],0
+    je .gu_keep_f32
+    test dword [rax+tensor.n],63
+    jnz .gu_keep_f32
+    mov r9,[rax+tensor.offset]
+    add r9,[weights]
+    test r9d,7
+    jnz .gu_keep_f32
+    cmp dword [ffwidth],MAX_WIDTH
+    ja .gu_keep_f32
+    mov qword [args+0x30],0
+.gu_keep_f32:
     mov eax,[ffwidth]
     shl eax,1
     mov [args+0x38],eax             ; row stride 2*ffwidth

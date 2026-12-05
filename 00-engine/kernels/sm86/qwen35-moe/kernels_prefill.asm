@@ -2393,6 +2393,7 @@ KERNEL k_quant_q8_v2
 ;   c0[0x180] u32 K (multiple of 256)
 ;   c0[0x188] u64 gate_va [B, K] f32        c0[0x190] u64 out_va [B, K] f32
 ;   c0[0x198] u32 gate/up row stride in elements (K, or 2K for a fused gate|up GEMM)
+;   out_va = 0: no f32 output (the consumer reads only the q8 copy)
 ; ============================================================================
 KERNEL k_swiglu_quant_v2
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -2407,6 +2408,9 @@ KERNEL k_swiglu_quant_v2
     S_MOV_C0            R49, 0x18c, CTRL_ALU(1)
     S_MOV_C0            R52, 0x190, CTRL_ALU(1)         ; out_va
     S_MOV_C0            R53, 0x194, CTRL_ALU(1)
+%ifdef SM120
+    S_LOP3_R            R58, R52, R53, LOP3_OR, CTRL_ALU(1) ; out_va != 0: write f32
+%endif
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)         ; state_va
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
 %ifdef SM120
@@ -2433,6 +2437,10 @@ KERNEL k_swiglu_quant_v2
     S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(1)  ; first lane of a 32-block writes its scale
     S_ISETP_U32_R       CMP_GE, P1, R16, R12, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_LT, P6, R1, R13, CTRL_WAIT_YLD(4, 13) ; valid row (pad rows: zeros -> scale 0, q 0)
+%ifdef SM120
+    S_ISETP_U32_I       CMP_NE, P3, RZ, 0, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P3, R58, 0, CTRL_YLD(13), PRED_P6 ; P3 = valid row and f32 wanted
+%endif
     S_BRA               .end, PRED_P1, CTRL_ALU(5)
 .lp:
     S_IADD3_I           R14, R16, 2048, RZ, CTRL_WAIT(1, 1) ; last iteration's stores have read their registers
@@ -2491,8 +2499,13 @@ KERNEL k_swiglu_quant_v2
         %assign _x _x+1
     %endrep
     S_NOP               CTRL_ALU(4)
+%ifdef SM120
+    S_STG_E_128         R54, 0, R20, CTRL_RD(0, 1), PRED_P3
+    S_STG_E_128         R54, 16, R24, CTRL_RD(0, 1), PRED_P3
+%else
     S_STG_E_128         R54, 0, R20, CTRL_RD(0, 1), PRED_P6
     S_STG_E_128         R54, 16, R24, CTRL_RD(0, 1), PRED_P6
+%endif
     S_FMAX_ABS_R        R17, RZ, R20, CTRL_ALU(1)
     S_FMAX_ABS_R        R3, RZ, R24, CTRL_ALU(4)
     S_FMAX_ABS_R        R17, R17, R21, CTRL_ALU(1)
