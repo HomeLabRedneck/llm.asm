@@ -999,6 +999,68 @@ emit_fast_gemv:
     mov dword [k_shmem],0x7800
     mov dword [k_smem_cfg],17
     mov dword [k_prefetch],8192
+%ifdef SM120
+    ; Split K over grid z when the grid underfills the GPU (170 SMs x 2 CTAs). CTA z > 0
+    ; writes a partial into sgate (dead outside the dense FFN); k_splitk_add then adds
+    ; the partials into Y in a fixed order, so results stay deterministic.
+    mov r8d,[rbx+tensor.k]
+    shr r8d,6                       ; 64-byte K steps
+    mov [args+0x38],r8d             ; steps per CTA (no split)
+    mov dword [grid_z],1
+    cmp eax,128                     ; >= 128 CTAs: the reduce costs more than split-K saves
+    jae .sk_none
+    cmp eax,40
+    jae .sk_big
+    cmp qword [batch],192           ; short batches keep the 16x16 split-K kernel
+    jbe .sk_none
+.sk_big:
+    cmp qword [experts],0
+    jne .sk_none
+    mov r9,[sgate]
+    cmp r9,r12
+    je .sk_none
+    cmp r9,r13
+    je .sk_none
+    mov r10d,4
+    test r8d,3
+    jnz .sk_try2
+    lea r11d,[eax*4]
+    cmp r11d,400
+    jbe .sk_fit
+.sk_try2:
+    mov r10d,2
+    test r8d,1
+    jnz .sk_none
+.sk_fit:
+    mov r11d,[rbx+tensor.n]
+    imul r11d,esi
+    shl r11d,9                      ; partial stride = B_pad * M * 4
+    lea r9d,[r10d-1]
+    mov rdx,r11
+    imul rdx,r9                     ; (S-1) partials
+    mov r9,[ffwidth]
+    imul r9,CHUNK*4                 ; sgate holds CHUNK x ffwidth f32
+    cmp rdx,r9
+    ja .sk_none
+    mov [args+0x3c],r11d
+    mov r9,[sgate]
+    mov [args+0x40],r9
+    mov [sk_stride],r11d
+    lea r9d,[r10d-1]
+    mov [sk_parts],r9d
+    mov eax,r8d
+    xor edx,edx
+    div r10d
+    mov [args+0x38],eax             ; steps per CTA
+    mov [grid_z],r10d
+    mov eax,[batch]
+    imul eax,[rbx+tensor.n]
+    shr eax,2
+    mov [sk_n4],eax
+    mov [sk_y],r13
+    jmp .sk_launch
+.sk_none:
+%endif
     cmp eax,40
     jae .imma_launch
     cmp qword [batch],192
@@ -1027,6 +1089,27 @@ emit_fast_gemv:
 .imma_launch:
     call launch_ex
     jmp .done
+%ifdef SM120
+.sk_launch:
+    call launch_ex
+    mov rax,[sk_y]
+    mov [args+0x00],rax
+    mov rax,[sgate]
+    mov [args+0x08],rax
+    mov eax,[sk_n4]
+    mov [args+0x10],eax
+    mov eax,[sk_parts]
+    mov [args+0x14],eax
+    mov eax,[sk_stride]
+    mov [args+0x18],eax
+    mov esi,[sk_n4]
+    add esi,255
+    shr esi,8
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_splitk_add,rsi,256,24,1024
+    jmp .done
+%endif
 .hmma:
     mov eax,[rbx+tensor.n]
     mov [args+0x00],r13             ; Y_va
@@ -3092,6 +3175,10 @@ emit_decode_quant:
 
 %ifdef SM120
 section .bss
+sk_y: resq 1
+sk_parts: resd 1
+sk_stride: resd 1
+sk_n4: resd 1
 imma_inplace: resb 1
 section .text
 %endif

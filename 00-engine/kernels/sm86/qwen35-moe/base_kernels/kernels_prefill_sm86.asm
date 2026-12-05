@@ -1132,6 +1132,17 @@ k_gemm_imma_64x128_q8_0:
     S_SHL_I             R112, R112, 2, CTRL_ALU(6)
     S_IADD3_I           R112, R112, 0x3200, RZ, CTRL_ALU(2)
 
+%ifdef SM120
+    ; split-K: c0[0x198] = 64-byte K steps per CTA; CTA z starts at step z * that
+    S_S2R               R24, SR_CTAID_Z, CTRL_WR(0, 1)
+    S_MOV_C0            R114, 0x198, CTRL_ALU(5)
+    S_IMAD_R            R25, R24, R114, RZ, CTRL_WAIT(1, 6)
+    S_IMAD_WIDE_U32_I   R96,  R25, 64, R96,  CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R98,  R25, 64, R98,  CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R100, R25, 64, R100, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R102, R25, 4,  R102, CTRL_ALU(1), PRED_P2
+    S_IMAD_WIDE_U32_I   R102, R25, 8,  R102, CTRL_ALU(6), PRED_P3
+%endif
     S_MOV_I             R113, 0, CTRL_ALU(4)                ; k_iter = 0
 
     ; --- PROLOGUE: Load k=0 (BK=64) into Stage 0, flip write stage -> Stage 1, BAR.SYNC ---
@@ -1319,6 +1330,19 @@ k_gemm_imma_64x128_q8_0:
     S_SHL_I             R19, R19, 2, CTRL_ALU(6)            ; m_loc (0,4..60)
     S_IMAD_I            R21, R1, 64, R19, CTRL_WAIT(6, 6)   ; m_glob (wait bar 1+2)
     S_SHL_I             R22, R2, 7, CTRL_ALU(6)             ; b_base = bn_idx * 128
+%ifdef SM120
+    ; split-K: CTA z > 0 writes its partial to ws + (z-1)*stride (c0[0x1a0], c0[0x19c]), no residual
+    S_S2R               R24, SR_CTAID_Z, CTRL_WR(0, 1)
+    S_MOV_C0            R26, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R27, 0x1a4, CTRL_ALU(1)
+    S_MOV_C0            R25, 0x19c, CTRL_ALU(5)
+    S_ISETP_U32_I       CMP_NE, P6, R24, 0, CTRL_WAIT_YLD(1, 13)
+    S_IADD3_I           R24, R24, -1, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R26, R24, R25, R26, CTRL_ALU(6)
+    S_MOV_R             R12, R26, CTRL_ALU(1), PRED_P6
+    S_MOV_R             R13, R27, CTRL_ALU(1), PRED_P6
+    S_ISETP_U32_I       CMP_NE, P5, RZ, 0, CTRL_YLD(13), PRED_P6
+%endif
     S_IMAD_WIDE_U32_I   R12, R21, 4, R12, CTRL_WAIT(16, 6)  ; &Y[0, m_glob] (wait bar 4 = B!)
 
     ; --- PASS 0: warp_n in {0, 1} -> b_base + 0..63 ---
