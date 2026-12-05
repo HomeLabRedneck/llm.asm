@@ -560,21 +560,21 @@ qwen4_alloc:
     add [s_ssm_snap],rax
 
     ; Single 2624 KiB BAR-mapped WC VRAM block for all 7 pre-baked MTP QMD graphs!
-    mov edi,2624*1024
+    mov edi,2624*1024*QSCALE
     mov esi,2|8|16
     call alloc_checked
     mov [mtp_verify_pool],rax
-    add rax,2048*1024
+    add rax,2048*1024*QSCALE
     mov [mtp_draft_pool0],rax
-    add rax,64*1024
+    add rax,64*1024*QSCALE
     mov [mtp_draft_pool1],rax
-    add rax,64*1024
+    add rax,64*1024*QSCALE
     mov [mtp_rst_pools+0],rax
-    add rax,128*1024
+    add rax,128*1024*QSCALE
     mov [mtp_rst_pools+8],rax
-    add rax,128*1024
+    add rax,128*1024*QSCALE
     mov [mtp_rst_pools+16],rax
-    add rax,128*1024
+    add rax,128*1024*QSCALE
     mov [mtp_rst_pools+24],rax
     mov byte [mtp_graphs_ready],0
 .no_mtp_alloc:

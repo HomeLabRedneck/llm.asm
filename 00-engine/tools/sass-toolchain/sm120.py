@@ -102,15 +102,17 @@ def translate(data, entries=(0,)):
         raise ValueError("truncated image")
     words = [int.from_bytes(data[i:i + 16], "little") for i in range(0, len(data), 16)]
     starts = {e // 16 for e in entries}
-    out, pc_map, new_entries, pending = [], {}, [], False
+    out, orig, pc_map, new_entries, pending = [], [], {}, [], False
     for i, w in enumerate(words):
         if i in starts:
             if pending:
                 raise ValueError(f"translated LDC at {16 * i - 16:#x} has no consumer before next kernel")
             new_entries.append(16 * len(out))
             out.append(with_control(PROLOGUE, Control(1, 0, LDC_SB, 7, 0, 0)))
+            orig.append(None)
             pending = True
         pc_map[16 * i] = 16 * len(out)
+        orig.append(decode(w, 16 * len(out), "SM86"))
         nw, wait_next = translate_word(w, 16 * len(out))
         if pending:
             c = Control.decode(nw)
@@ -119,7 +121,54 @@ def translate(data, entries=(0,)):
         pending = wait_next
     if pending:
         raise ValueError("image ends with a translated LDC and no consumer slot")
+    fix_latency(out, orig)
     return b"".join(w.to_bytes(16, "little") for w in out), new_entries, pc_map
+
+
+# Fixed-latency results need 5 cycles before a dependent read on SM120; SM86
+# ptxas schedules them at 4 (e.g. IADD3 s4 -> ISETP reads the stale register).
+FIXED_LAT = 5
+SB_GAP = 2
+WIDE = (".64", ".128", "WIDE", "HMMA", "IMMA", "LDSM")
+FLOW = ("BRA", "EXIT", "BAR")
+
+
+def _regs(ins, keys):
+    n = 4 if any(t in ins.form.name for t in WIDE) else 1
+    return {r + k for f in keys if f in ins.values and ins.values[f] != 255
+            and "{%s}" % f in ins.form.template for r in [ins.values[f]] for k in range(n)}
+
+
+def fix_latency(out, orig):
+    """Raise stalls so every fixed-latency producer -> consumer gap is >= FIXED_LAT,
+    and no instruction waits on a scoreboard set by the instruction 1 cycle before it
+    (SM120 needs >= SB_GAP; SM86 tolerated 1, e.g. LDG s1 -> FMUL waiting on it)."""
+    for i in range(len(out) - 1):
+        k, n = Control.decode(out[i]), Control.decode(out[i + 1])
+        if k.stall < SB_GAP and any(n.wait >> s & 1 for s in {k.wr, k.rd} - {7}):
+            out[i] = with_control(out[i], Control(SB_GAP, k.yield_hint, k.wr, k.rd, k.wait, k.reuse))
+    for i, p in enumerate(orig):
+        if p is None or Control.decode(out[i]).wr != 7 or p.form.name.startswith(FLOW + ("ST", "NOP")):
+            continue
+        dregs = _regs(p, ("D",))
+        dpred = {p.values["P"]} if p.form.name.startswith(("ISETP", "FSETP")) else set()
+        if not dregs and not dpred:
+            continue
+        dist = 0
+        for j in range(i + 1, len(out)):
+            dist += Control.decode(out[j - 1]).stall
+            c = orig[j]
+            if dist >= FIXED_LAT or c is None:
+                break
+            reads = _regs(c, ("A", "B", "C"))
+            preds = {c.guard & 7} | ({c.values["Q"]} if "{Q}" in c.form.template else set())
+            if reads & dregs or preds & dpred:
+                k = Control.decode(out[j - 1])
+                out[j - 1] = with_control(out[j - 1], Control(min(15, k.stall + FIXED_LAT - dist),
+                                                              k.yield_hint, k.wr, k.rd, k.wait, k.reuse))
+                break
+            if c.form.name.startswith(FLOW) or (dregs and _regs(c, ("D",)) >= dregs):
+                break
 
 
 # ---------------------------------------------------------------- verification

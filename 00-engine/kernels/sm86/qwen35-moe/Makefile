@@ -36,3 +36,23 @@ verify: $(BUILD)/qwen35
 	python3 tests/verify_sass.py $(BUILD)/sm86.bin $(BUILD)/sm86.dis
 	! readelf -l $(BUILD)/qwen35 | grep INTERP
 	wc -c $(BUILD)/sm86.bin $(BUILD)/qwen35
+
+# ---- sm_120 (RTX 50xx) build: QMD v05 host + SM86 kernels translated by
+# tools/sass-toolchain/sm120.py. Needs $(BASE)/clcec0qmd.h (NVIDIA open-gpu-doc).
+B120 := build120
+TC := ../../../tools/sass-toolchain
+QMD_HDR ?= $(BASE)/clcec0qmd.h
+.PHONY: sm120
+sm120: $(B120)/qwen35
+$(B120):
+	mkdir -p $@
+$(B120)/qmd_v05.inc: $(QMD_HDR) $(BASE)/gen_qmd_v05.py | $(B120)
+	python3 $(BASE)/gen_qmd_v05.py $(QMD_HDR) $@
+$(B120)/main.o: main.asm $(wildcard *.inc) gguf_qwen35.asm $(wildcard host_*.asm) $(B120)/qmd_v05.inc | $(B120)
+	$(ASM) -DSM120 -I$(B120)/ -o $@ $<
+$(B120)/kernels_sm120.asm: $(BUILD)/kernels.o $(TC)/sm120.py $(TC)/sm120_link.py | $(B120)
+	python3 -B $(TC)/sm120_link.py $< $@ $(B120)/sass_sm120.bin
+$(B120)/kernels.o: $(B120)/kernels_sm120.asm
+	nasm -Werror -f elf64 -I$(B120)/ -o $@ $<
+$(B120)/qwen35: $(B120)/main.o $(B120)/kernels.o $(filter-out $(BUILD)/main.o $(BUILD)/kernels.o,$(OBJS))
+	ld -static -nostdlib -z noexecstack -o $@ $^

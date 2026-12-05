@@ -1,3 +1,86 @@
+; QMD slot geometry. Ampere: 256 B QMD v03 + cbuf0 at +0x100 (args +0x160) in
+; 1 KiB slots. Blackwell (SM120 build): 384 B QMD v05 + cbuf0 at +0x200 holding
+; 224 driver dwords, args at +0x380 -> 2 KiB slots.
+%ifdef SM120
+%ifdef PROFILE_QMD
+%error "PROFILE_QMD is not ported to QMD v05"
+%endif
+%include "qmd_v05.inc"
+extern g_gpu
+%define QSLOT_SHIFT 11
+%define QCBUF_OFF 0x200
+%define QSCALE 2
+%define TRACE_SLOT 0x80000          ; SM120_TRACE: per-QMD serial release slot in ctrl
+; Q5_PUT base, FIELD, src32: insert src into a QMD v05 field (clobbers r11d)
+%macro Q5_PUT 3
+    mov r11d,%3
+    and r11d,Q5_%2_MASK
+    shl r11d,Q5_%2_SHIFT
+    and dword [%1+Q5_%2_DW*4],(~(Q5_%2_MASK<<Q5_%2_SHIFT)) & 0xffffffff
+    or [%1+Q5_%2_DW*4],r11d
+%endmacro
+%macro QMD_MEMBAR_SYS 1
+    Q5_PUT %1,CWD_MEMBAR_TYPE,1
+%endmacro
+%macro QMD_MEMBAR_L1 1
+    Q5_PUT %1,CWD_MEMBAR_TYPE,3
+%endmacro
+; QMD_REL0_ON base, reg64, reg32: release semaphore 0 -> VA in reg64 (clobbered)
+%macro QMD_REL0_ON 3
+    mov [%1+Q5_RELEASE_SEMAPHORE0_ADDR_LOWER_DW*4],%3
+    shr %2,32
+    Q5_PUT %1,RELEASE_SEMAPHORE0_ADDR_UPPER,%3
+    and dword [%1+Q5_REL0_CTRL_DW*4],(~Q5_REL0_MASK) & 0xffffffff
+    or dword [%1+Q5_REL0_CTRL_DW*4],Q5_REL0_ON
+%endmacro
+%macro QMD_REL0_OFF 1
+    and dword [%1+Q5_REL0_CTRL_DW*4],(~Q5_REL0_MASK) & 0xffffffff
+%endmacro
+%define QMD_REL0_PAYLOAD(b) [b+Q5_RELEASE_SEMAPHORE0_PAYLOAD_LOWER_DW*4]
+%define QMD_DEP0_CTRL(b) [b+Q5_DEP0_CTRL_DW*4]
+%define QMD_DEP0_PTR(b) [b+Q5_DEPENDENT_QMD0_POINTER_DW*4]
+%define QMD_LINK Q5_DEP0_LINK
+%macro QMD_DEP0_LINK_SET 1
+    or dword QMD_DEP0_CTRL(%1),QMD_LINK
+%endmacro
+%macro QMD_DEP0_LINK_CLR 1
+    and dword QMD_DEP0_CTRL(%1),(~QMD_LINK) & 0xffffffff
+%endmacro
+%else
+%define QSLOT_SHIFT 10
+%define QCBUF_OFF 0x100
+%define QSCALE 1
+%macro QMD_MEMBAR_SYS 1
+    mov dword [%1+44],QMD_DW11_SYSMEMBAR
+%endmacro
+%macro QMD_MEMBAR_L1 1
+    mov dword [%1+44],QMD_DW11_FLAGS
+%endmacro
+%macro QMD_REL0_ON 3
+    mov [%1+96],%3
+    shr %2,32
+    or %3,QMD_REL0_FLAGS_64B
+    mov [%1+100],%3
+%endmacro
+%macro QMD_REL0_OFF 1
+    mov dword [%1+100],0
+%endmacro
+%define QMD_REL0_PAYLOAD(b) [b+104]
+%define QMD_DEP0_CTRL(b) [b+QMD_DEP0_CTRL_OFF]
+%define QMD_DEP0_PTR(b) [b+QMD_DEP0_PTR_OFF]
+%define QMD_LINK QMD_DEP0_LINK
+%macro QMD_DEP0_LINK_SET 1
+    mov eax,[%1+QMD_DEP0_CTRL_OFF]
+    or eax,QMD_DEP0_LINK
+    mov [%1+QMD_DEP0_CTRL_OFF],eax
+%endmacro
+%macro QMD_DEP0_LINK_CLR 1
+    mov eax,[%1+QMD_DEP0_CTRL_OFF]
+    and eax,~QMD_DEP0_LINK
+    mov [%1+QMD_DEP0_CTRL_OFF],eax
+%endmacro
+%endif
+%define QSLOT (1<<QSLOT_SHIFT)
 section .rodata
 bad_gpu: db 'GPU selection, initialization or VRAM allocation failed',10,0
 section .bss
@@ -14,7 +97,7 @@ alignb 8
 dec_fwd_cnt: resq 1
 dec_tot_cnt: resq 1
 alignb 64
-qmd_host: resb 4096*1024
+qmd_host: resb 4096*QSLOT
 program: resq 1
 stage: resq 1
 weights: resq 1
@@ -32,15 +115,19 @@ device_init:
     call gpu_init
     test rax,rax
     js fail_gpu
+%ifdef SM120
+    cmp dword [g_gpu+GPU_COMPUTE_CLASS],BLACKWELL_COMPUTE_B
+    jne fail_gpu                     ; SM120 build: QMD v05 + translated SASS only
+%endif
     mov edi,1048576
     mov esi,1|2|8
     call alloc_checked
     mov [ctrl],rax
-    mov edi,4<<20
+    mov edi,(4<<20)*QSCALE
     mov esi,2|8|16                   ; BAR-mapped VRAM for dynamic/prefill QMDs
     call alloc_checked
     mov [qmd_pool],rax
-    mov edi,2<<20
+    mov edi,(2<<20)*QSCALE
     mov esi,2|8|16                   ; BAR-mapped VRAM for persistent decode QMD graph
     call alloc_checked
     mov [dec_pool],rax
@@ -119,6 +206,30 @@ stream_to_gpu:
     sfence
     ret
 alloc_checked:
+%ifdef SM120_TRACE
+    test esi,1                       ; VRAM -> make CPU-visible (BAR) so buffers can be dumped
+    jnz .ta_sys
+    or esi,2|16
+.ta_sys:
+    push rdi
+    call gpu_alloc
+    test rax,rax
+    jz fail_gpu
+    push rax
+    lea rdi,[ta_msg]
+    call sys_write_str
+    mov rdi,[rsp]
+    call sys_print_u64
+    lea rdi,[ta_msg2]
+    call sys_write_str
+    mov rdi,[rsp+8]
+    call sys_print_u64
+    lea rdi,[tw_nl]
+    call sys_write_str
+    pop rax
+    pop rdi
+    ret
+%endif
     call gpu_alloc
     test rax,rax
     jz fail_gpu
@@ -154,8 +265,110 @@ launch_ex:
     mov ebx,[pending]
     cmp ebx,4096
     jae bad_shape
-    shl ebx,10
+    shl ebx,QSLOT_SHIFT
     add rbx,qmd_host
+%ifdef SM120
+    ; QMD v05: copy the static template, then patch per-launch fields.
+    push rsi
+    mov rdi,rbx
+    mov esi,q5_base_template
+    mov ecx,Q5_SIZE/8
+    rep movsq
+    pop rsi
+%ifdef SM120_STOP
+    ; Debug: drop every launch after serial SM120_STOP (graph ends there).
+    cmp qword [trace_serial],SM120_STOP
+    jb .stop_ok
+    mov byte [trace_stopped],1
+    pop rax
+    pop rbx
+    ret
+.stop_ok:
+%endif
+%ifdef SM120_TRACE
+    ; Debug: every QMD releases its launch serial to ctrl+TRACE_SLOT.
+    mov rax,rsi
+    sub rax,[program]
+    mov rdx,[trace_serial]
+    inc rdx
+    mov [trace_serial],rdx
+    mov ecx,edx
+    and ecx,0xffff
+    mov [trace_off+rcx*4],eax
+    mov rax,[ctrl]
+    add rax,TRACE_SLOT
+    QMD_REL0_ON rbx,rax,eax
+    mov QMD_REL0_PAYLOAD(rbx),rdx
+%endif
+    mov rax,rsi
+    shr rax,4
+    mov [rbx+Q5_PROGRAM_ADDRESS_LOWER_SHIFTED4_DW*4],eax
+    shr rax,32
+    Q5_PUT rbx,PROGRAM_ADDRESS_UPPER_SHIFTED4,eax
+    mov rax,rsi
+    shr rax,8
+    mov [rbx+Q5_PROGRAM_PREFETCH_ADDR_LOWER_SHIFTED_DW*4],eax
+    shr rax,32
+    Q5_PUT rbx,PROGRAM_PREFETCH_ADDR_UPPER_SHIFTED,eax
+    mov eax,[k_prefetch]
+    shr eax,8
+    mov ecx,1
+    cmp eax,ecx
+    cmovb eax,ecx
+    mov ecx,0x1ff
+    cmp eax,ecx
+    cmova eax,ecx
+    Q5_PUT rbx,PROGRAM_PREFETCH_SIZE,eax
+    Q5_PUT rbx,CTA_THREAD_DIMENSION0,[k_block_x]
+    Q5_PUT rbx,REGISTER_COUNT,[k_regs]
+    mov eax,[k_shmem]
+    mov ecx,0x400
+    cmp eax,ecx
+    cmovb eax,ecx
+    add eax,127
+    shr eax,7
+    Q5_PUT rbx,SHARED_MEMORY_SIZE_SHIFTED7,eax
+    Q5_PUT rbx,MIN_SM_CONFIG_SHARED_MEM_SIZE,[k_smem_cfg]
+    Q5_PUT rbx,TARGET_SM_CONFIG_SHARED_MEM_SIZE,[k_smem_cfg]
+    ; cbuf0 driver window (see sm120.py WINDOW) and zero global-memory descriptor
+    mov rax,GPU_SHARED_MEM_WINDOW
+    mov [rbx+QCBUF_OFF+0x2f0],rax
+    mov rax,GPU_LOCAL_MEM_WINDOW
+    mov [rbx+QCBUF_OFF+0x2f8],rax
+    mov qword [rbx+QCBUF_OFF+0x358],0
+    mov dword [rbx+QCBUF_OFF+0x37c],0xfffdc0
+    mov rax,rbx
+    sub rax,qmd_host
+    add rax,[target_pool]
+    cmp qword [pending],0
+    je .root5
+    mov rdx,rax
+    shr rdx,8
+    mov QMD_DEP0_PTR(rbx-QSLOT),edx
+    or dword QMD_DEP0_CTRL(rbx-QSLOT),QMD_LINK
+.root5:
+    add rax,QCBUF_OFF
+    shr rax,6
+    mov [rbx+Q5_CONSTANT_BUFFER_ADDR_LOWER_SHIFTED6_0_DW*4],eax
+    shr rax,32
+    Q5_PUT rbx,CONSTANT_BUFFER_ADDR_UPPER_SHIFTED6_0,eax
+    mov rdx,[target_pool]
+    cmp rdx,[qmd_pool]
+    jne .cbuf_noinv5
+    Q5_PUT rbx,CONSTANT_BUFFER_INVALIDATE_0,1
+.cbuf_noinv5:
+    pop rax
+    mov [rbx+Q5_GRID_WIDTH_DW*4],eax
+    Q5_PUT rbx,GRID_HEIGHT,[grid_y]
+    Q5_PUT rbx,GRID_DEPTH,[grid_z]
+    lea rdi,[rbx+QCBUF_OFF+Q5_PARAM_OFF]
+    lea rsi,[args]
+    mov ecx,32
+    rep movsq
+    inc qword [pending]
+    pop rbx
+    ret
+%endif
     mov rdi,rbx
     mov edx,[k_prefetch]
     lea rcx,[rbx+0x100]
@@ -185,8 +398,8 @@ launch_ex:
     je .root
     mov rdx,rax
     shr rdx,8
-    mov [rbx-1024+QMD_DEP0_PTR_OFF],edx
-    or dword [rbx-1024+QMD_DEP0_CTRL_OFF],QMD_DEP0_LINK
+    mov QMD_DEP0_PTR(rbx-QSLOT),edx
+    or dword QMD_DEP0_CTRL(rbx-QSLOT),QMD_LINK
 .root:
     add rax,256
     mov [rbx+32*4],eax
@@ -218,6 +431,128 @@ section .bss
 target_pool: resq 1
 section .text
 
+%ifdef SM120_TRACE
+section .rodata
+tw_msg: db 'TRACE hang: last completed serial ',0
+tw_msg2: db ' kernel_off ',0
+tw_msg3: db ' next_off ',0
+tw_msg4: db ' emitted ',0
+tw_nl: db 10,0
+td_sx: db 'BUF sx',0
+td_sxn: db 'BUF sx_norm',0
+td_sroute: db 'BUF snorm',0
+td_sids: db 'BUF sids',0
+td_sprob: db 'BUF sprob',0
+td_sup: db 'BUF sq',0
+td_sqkv: db 'BUF sqkv',0
+td_sp: db ' ',0
+ta_msg: db 'ALLOC va ',0
+ta_msg2: db ' size ',0
+section .bss
+trace_serial: resq 1
+trace_stopped: resb 1
+trace_off: resd 65536
+section .text
+; TDUMP label, bufsym, n: print 'label' then n raw dwords of buffer [bufsym]
+%macro TDUMP 3
+    lea rdi,[%1]
+    call sys_write_str
+    xor r12d,r12d
+%%l:
+    lea rdi,[td_sp]
+    call sys_write_str
+    mov rax,[%2]
+    mov edi,[rax+r12*4]
+    call sys_print_u64
+    inc r12d
+    cmp r12d,%3
+    jb %%l
+    lea rdi,[tw_nl]
+    call sys_write_str
+%endmacro
+; gpu_wait_u64 with a 5 s timeout that reports the last QMD that completed.
+trace_wait:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rdi
+    mov r12,rsi
+    call sys_clock_ns
+    mov r13,rax
+.spin:
+    mov ecx,100000
+.inner:
+    mov rax,[rbx]
+    cmp rax,r12
+    jae .done
+    pause
+    dec ecx
+    jnz .inner
+    call sys_clock_ns
+    sub rax,r13
+    mov rcx,5000000000
+    cmp rax,rcx
+    jb .spin
+.report:
+    lea rdi,[tw_msg]
+    call sys_write_str
+    mov rax,[ctrl]
+    mov rbx,[rax+TRACE_SLOT]
+    mov rdi,rbx
+    call sys_print_u64
+    lea rdi,[tw_msg2]
+    call sys_write_str
+    mov eax,ebx
+    and eax,0xffff
+    mov edi,[trace_off+rax*4]
+    call sys_print_u64
+    lea rdi,[tw_msg3]
+    call sys_write_str
+    lea eax,[rbx+1]
+    and eax,0xffff
+    mov edi,[trace_off+rax*4]
+    call sys_print_u64
+    lea rdi,[tw_msg4]
+    call sys_write_str
+    mov rdi,[trace_serial]
+    call sys_print_u64
+    lea rdi,[tw_nl]
+    call sys_write_str
+    mov r12d,1                       ; dump every emitted serial's kernel offset
+.dump:
+    cmp r12,[trace_serial]
+    ja .dumped
+    mov eax,r12d
+    and eax,0xffff
+    mov edi,[trace_off+rax*4]
+    call sys_print_u64
+    lea rdi,[tw_nl]
+    call sys_write_str
+    inc r12
+    jmp .dump
+.dumped:
+    TDUMP td_sx,sx,8
+    TDUMP td_sxn,sx_norm,8
+    TDUMP td_sroute,snorm,8
+    TDUMP td_sids,sids,2
+    TDUMP td_sprob,sprob,2
+    TDUMP td_sup,sq,8
+    TDUMP td_sqkv,sqkv,8
+    mov edi,3
+    mov eax,231                      ; exit_group
+    syscall
+.done:
+    cmp byte [trace_stopped],0       ; SM120_STOP reached and the graph finished
+    jne .report
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%define GPU_WAIT trace_wait
+%else
+%define GPU_WAIT gpu_wait_u64
+%endif
+
 ; Submit pushbuffer pointing to RDI = root QMD VRAM VA and wait for [sequence].
 submit_and_wait:
     push rbx
@@ -240,7 +575,7 @@ submit_and_wait:
     mov rdi,[ctrl]
     add rdi,0x2000
     mov rsi,[sequence]
-    call gpu_wait_u64
+    call GPU_WAIT
     pop rbx
     ret
 
@@ -254,20 +589,17 @@ flush_graph:
     call profile_prepare
 %endif
     dec rbx
-    shl rbx,10
+    shl rbx,QSLOT_SHIFT
     add rbx,qmd_host
-    mov dword [rbx+44],QMD_DW11_SYSMEMBAR
+    QMD_MEMBAR_SYS rbx
     inc qword [sequence]
     mov rax,[ctrl]
     add rax,0x2000
-    mov [rbx+96],eax
-    shr rax,32
-    or eax,QMD_REL0_FLAGS_64B
-    mov [rbx+100],eax
+    QMD_REL0_ON rbx,rax,eax
     mov rax,[sequence]
-    mov [rbx+104],rax
+    mov QMD_REL0_PAYLOAD(rbx),rax
     mov rdx,[pending]
-    shl rdx,10
+    shl rdx,QSLOT_SHIFT
     mov rdi,[qmd_pool]
     mov esi,qmd_host
     call stream_to_gpu
@@ -290,19 +622,16 @@ bake_decode_pool:
     mov [dec_tot_cnt],rax
     mov rbx,[dec_tot_cnt]
     dec rbx
-    shl rbx,10
+    shl rbx,QSLOT_SHIFT
     add rbx,qmd_host
-    mov dword [rbx+44],QMD_DW11_SYSMEMBAR
+    QMD_MEMBAR_SYS rbx
     mov rax,[ctrl]
     add rax,0x2000
-    mov [rbx+96],eax
-    shr rax,32
-    or eax,QMD_REL0_FLAGS_64B
-    mov [rbx+100],eax
-    mov qword [rbx+104],0
+    QMD_REL0_ON rbx,rax,eax
+    mov qword QMD_REL0_PAYLOAD(rbx),0
     ; Upload entire decode graph to BAR-mapped VRAM ONCE!
     mov rdx,[dec_tot_cnt]
-    shl rdx,10
+    shl rdx,QSLOT_SHIFT
     mov rdi,[dec_pool]
     mov esi,qmd_host
     call stream_to_gpu
@@ -328,7 +657,7 @@ run_decode_pool:
     inc qword [sequence]
     mov rbx,[dec_fwd_cnt]
     dec rbx
-    shl rbx,10
+    shl rbx,QSLOT_SHIFT
     add rbx,[dec_pool]
     test r12d,r12d
     jz .fwd_only
@@ -336,19 +665,17 @@ run_decode_pool:
     cmp byte [dec_linked],1
     je .patch_tot_seq
     ; Relink dec_fwd_cnt-1 -> dec_fwd_cnt and disable its release0 (DW25=0!)
-    mov dword [rbx+100],0
-    mov dword [rbx+44],QMD_DW11_FLAGS
-    mov eax,[rbx+QMD_DEP0_CTRL_OFF]
-    or eax,QMD_DEP0_LINK
-    mov [rbx+QMD_DEP0_CTRL_OFF],eax
+    QMD_REL0_OFF rbx
+    QMD_MEMBAR_L1 rbx
+    QMD_DEP0_LINK_SET rbx
     mov byte [dec_linked],1
 .patch_tot_seq:
     mov rbx,[dec_tot_cnt]
     dec rbx
-    shl rbx,10
+    shl rbx,QSLOT_SHIFT
     add rbx,[dec_pool]
     mov rax,[sequence]
-    mov [rbx+104],rax
+    mov QMD_REL0_PAYLOAD(rbx),rax
     sfence
     mov rdi,[dec_pool]
     call submit_decode_and_wait
@@ -359,20 +686,15 @@ run_decode_pool:
     ; Forward only: unlink dec_fwd_cnt-1 and enable its release0 (DW24..27!)
     cmp byte [dec_linked],0
     je .patch_fwd_seq
-    mov eax,[rbx+QMD_DEP0_CTRL_OFF]
-    and eax,~QMD_DEP0_LINK
-    mov [rbx+QMD_DEP0_CTRL_OFF],eax
-    mov dword [rbx+44],QMD_DW11_SYSMEMBAR
+    QMD_DEP0_LINK_CLR rbx
+    QMD_MEMBAR_SYS rbx
     mov rax,[ctrl]
     add rax,0x2000
-    mov [rbx+96],eax
-    shr rax,32
-    or eax,QMD_REL0_FLAGS_64B
-    mov [rbx+100],eax
+    QMD_REL0_ON rbx,rax,eax
     mov byte [dec_linked],0
 .patch_fwd_seq:
     mov rax,[sequence]
-    mov [rbx+104],rax
+    mov QMD_REL0_PAYLOAD(rbx),rax
     sfence
     mov rdi,[dec_pool]
     call submit_decode_and_wait
@@ -388,18 +710,15 @@ bake_static_pool:
     mov rax,[pending]
     mov rbx,rax
     dec rbx
-    shl rbx,10
+    shl rbx,QSLOT_SHIFT
     add rbx,qmd_host
-    mov dword [rbx+44],QMD_DW11_SYSMEMBAR
+    QMD_MEMBAR_SYS rbx
     mov rcx,[ctrl]
     add rcx,0x2000
-    mov [rbx+96],ecx
-    shr rcx,32
-    or ecx,QMD_REL0_FLAGS_64B
-    mov [rbx+100],ecx
-    mov qword [rbx+104],0
+    QMD_REL0_ON rbx,rcx,ecx
+    mov qword QMD_REL0_PAYLOAD(rbx),0
     mov rdx,rax
-    shl rdx,10
+    shl rdx,QSLOT_SHIFT
     mov rdi,r12
     mov esi,qmd_host
     push rax
@@ -416,10 +735,10 @@ run_static_pool:
     push rbx
     inc qword [sequence]
     lea rbx,[rsi-1]
-    shl rbx,10
+    shl rbx,QSLOT_SHIFT
     add rbx,rdi
     mov rax,[sequence]
-    mov [rbx+104],rax
+    mov QMD_REL0_PAYLOAD(rbx),rax
     sfence
     call submit_decode_and_wait
     pop rbx
@@ -453,7 +772,7 @@ submit_decode_and_wait:
     mov rdi,[ctrl]
     add rdi,0x2000
     mov rsi,[sequence]
-    call gpu_wait_u64
+    call GPU_WAIT
     pop rbx
     ret
 
