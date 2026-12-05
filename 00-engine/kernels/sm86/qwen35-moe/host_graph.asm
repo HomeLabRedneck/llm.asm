@@ -627,6 +627,12 @@ graph_alloc:
     mov [imma_sc],rax
     call prepare_imma_weights
 .have_imma:
+%ifdef SM120
+    mov edi,4096
+    mov esi,2|16                    ; BAR-mapped VRAM mirror of the state block (prefill reads)
+    call alloc_checked
+    mov [state_dev],rax
+%endif
     mov edi,4<<20
     xor esi,esi
     call alloc_checked
@@ -3099,6 +3105,20 @@ forward:
     mov [rdx+4],ecx                 ; state[4] = start_pos
     mov eax,[batch]
     mov [rdx+8],eax                 ; state[8] = batch
+%ifdef SM120
+    ; Prefill kernels read state from VRAM: system memory costs a PCIe round trip per read.
+    mov [state_sys],rdx
+    mov rax,[state_dev]
+    mov rcx,[rdx]
+    mov [rax],rcx
+    mov rcx,[rdx+8]
+    mov [rax+8],rcx
+    mov rcx,[rdx+16]
+    mov [rax+16],rcx
+    mov rcx,[rdx+24]
+    mov [rax+24],rcx
+    mov [state_va],rax
+%endif
     call compute_rope_angles
     sfence
     mov rax,[qmd_pool]
@@ -3110,6 +3130,10 @@ forward:
 %endif
     mov rdi,[token_ids_va]
     call emit_forward_layers
+%ifdef SM120
+    mov rax,[state_sys]
+    mov [state_va],rax              ; head, argmax and decode use the system-memory state
+%endif
     mov rax,[batch]
     add [position],rax
     dec rax
@@ -3188,6 +3212,8 @@ emit_decode_quant:
 
 %ifdef SM120
 section .bss
+state_dev: resq 1
+state_sys: resq 1
 sk_y: resq 1
 sk_parts: resd 1
 sk_stride: resd 1
