@@ -35,7 +35,7 @@ extern k_gemm_imma_16x16_sk4_q8_0
 extern k_q8_planar
 extern k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
 %ifdef SM120
-extern k_quant_q8_v2,k_swiglu_quant_v2,k_splitk_add
+extern k_quant_q8_v2,k_swiglu_quant_v2,k_splitk_add,k_gemv_q8_swiglu_planar_1w
 %endif
 extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
 extern k_attn_gate_256_stripes,k_attn_merge_stripes

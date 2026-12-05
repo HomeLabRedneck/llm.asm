@@ -561,7 +561,7 @@ KERNEL k_gemv_q8_4w
 ;    c0[0x180] u32 row_stride     ((K / 32) * 34)
 ;    c0[0x188] u64 w_up_va
 ; ============================================================================
-%macro Q8_SWIGLU_KERNEL 2
+%macro Q8_SWIGLU_KERNEL 2-3 0
 KERNEL %1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -594,7 +594,11 @@ KERNEL %1
     S_SHF_R_U32_I       R14, R0, 2, CTRL_ALU(1)
     S_LOP3_I            R15, R0, 3, LOP3_AND, CTRL_ALU(6)
     S_LOP3_I            R16, R14, 1, LOP3_AND, CTRL_ALU(6)
+%if %3
+    S_ISETP_U32_I       CMP_EQ, P4, RZ, 0, CTRL_ALU(1)  ; planar: every lane's 8 bytes are aligned
+%else
     S_ISETP_U32_I       CMP_NE, P4, R16, 0, CTRL_ALU(1)
+%endif
 
     ; Gate & Up row bases
     S_IMAD_WIDE_U32_R   R6,  R1, R4, R6,  CTRL_ALU(1)
@@ -603,6 +607,16 @@ KERNEL %1
     S_IMAD_WIDE_U32_I   R6,  R38, 272, R6,  CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R46, R38, 272, R46, CTRL_ALU(6)
 %endif
+%if %3
+    ; planar row: K int8, then K/32 FP16 scales. q = row + lane*8, d = row + K + blk*2
+    S_SHL_I             R15, R14, 1, CTRL_ALU(6)
+    S_IADD3_R           R15, R15, R3, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R10, R15, 1, R6,  CTRL_ALU(1)   ; gate d_ptr
+    S_IMAD_WIDE_U32_I   R48, R15, 1, R46, CTRL_ALU(1)   ; up d_ptr
+    S_SHL_I             R15, R0, 3, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6,  R15, 1, R6,  CTRL_ALU(1)   ; gate q
+    S_IMAD_WIDE_U32_I   R46, R15, 1, R46, CTRL_ALU(1)   ; up q
+%else
     S_IMAD_I            R14, R14, Q8_0_BLOCK_BYTES, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R14, 1, R6,  CTRL_ALU(1)   ; gate d_ptr
     S_IMAD_WIDE_U32_I   R48, R14, 1, R46, CTRL_ALU(1)   ; up d_ptr
@@ -611,6 +625,7 @@ KERNEL %1
     S_LOP3_I            R15, R15, 0xfffffffc, LOP3_AND, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6,  R15, 1, R6,  CTRL_ALU(1)   ; gate q_p4
     S_IMAD_WIDE_U32_I   R46, R15, 1, R46, CTRL_ALU(1)   ; up q_p4
+%endif
 
     S_IMAD_R            R15, R36, R3, RZ, CTRL_WAIT(4, 6)
 %if %2 == 4
@@ -642,10 +657,17 @@ KERNEL %1
     S_LDG_E_128         R20, R8, 16, CTRL_WR_RD_WAIT(4, 0, 0, 2)
 
     ; Advance pointers (wait rd_bar 0)
+%if %3
+    S_IMAD_WIDE_U32_I   R6,  R28, (256 * %2),  R6,  CTRL_WAIT(1, 1)
+    S_IMAD_WIDE_U32_I   R10, R28, (16 * %2),   R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R46, R28, (256 * %2),  R46, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R48, R28, (16 * %2),   R48, CTRL_ALU(1)
+%else
     S_IMAD_WIDE_U32_I   R6,  R28, (272 * %2),  R6,  CTRL_WAIT(1, 1)
     S_IMAD_WIDE_U32_I   R10, R28, (272 * %2),  R10, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R46, R28, (272 * %2),  R46, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R48, R28, (272 * %2),  R48, CTRL_ALU(1)
+%endif
     S_IMAD_WIDE_U32_I   R8,  R28, (1024 * %2), R8,  CTRL_ALU(1)
 %if %2 == 1
     S_IADD3_I           R3, R3, -1, RZ, CTRL_ALU(4)
@@ -749,6 +771,9 @@ KERNEL %1
 
 Q8_SWIGLU_KERNEL k_gemv_q8_swiglu_1w, 1
 Q8_SWIGLU_KERNEL k_gemv_q8_swiglu_4w, 4
+%ifdef SM120
+Q8_SWIGLU_KERNEL k_gemv_q8_swiglu_planar_1w, 1, 1
+%endif
 
 ; ============================================================================
 ; 5. ZERO-I2FP Q4_K MACROS & KERNELS (Adapted from 07-gpu-sass/q4k/)

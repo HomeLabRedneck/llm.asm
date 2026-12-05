@@ -1016,6 +1016,8 @@ emit_fast_gemv:
 .sk_big:
     cmp qword [experts],0
     jne .sk_none
+    cmp r13,[sup]                   ; dense up projection: sgate still holds the gate output
+    je .sk_none
     mov r9,[sgate]
     cmp r9,r12
     je .sk_none
@@ -2203,16 +2205,20 @@ emit_one_layer:
     test dword [dim],255
     jnz .dense_sep
 %ifdef SM120
+    xor r11d,r11d                   ; packed-in-place count
     cmp byte [imma_inplace],0
     je .dense_fused
     mov r9,[rax+tensor.offset]
     add r9,[weights]
     cmp [rax+tensor.imma],r9
-    je .dense_sep                   ; packed in place: fused kernel reads Q8_0 blocks
+    sete r11b
     mov r9,[rbx+tensor.offset]
     add r9,[weights]
     cmp [rbx+tensor.imma],r9
-    je .dense_sep
+    sete r9b
+    add r11b,r9b
+    cmp r11b,1
+    je .dense_sep                   ; mixed layouts: no fused kernel for that
 .dense_fused:
 %endif
     ; Fused Q8_0 Gate+Up+SwiGLU reading sx_norm ONCE!
@@ -2239,6 +2245,13 @@ emit_one_layer:
     mov esi,[ffwidth]
     add esi,3
     shr esi,2
+%ifdef SM120
+    test r11b,r11b
+    jz .dense_fused_q8
+    OP_EX k_gemv_q8_swiglu_planar_1w,rsi,128,64,1024   ; planar rows (packed for IMMA)
+    jmp .dense_down
+.dense_fused_q8:
+%endif
     OP_EX k_gemv_q8_swiglu_1w,rsi,128,64,1024
     jmp .dense_down
 
@@ -3188,28 +3201,6 @@ prepare_imma_weights:
     cmp qword [experts],0
     jne .size
     mov byte [imma_inplace],1
-    ; Pre-mark dense FFN gate/up (imma = 2): left in Q8_0 (HMMA prefill, fused decode).
-    mov rdx,[nlayer]
-    movzx ecx,byte [mtp_ready]
-    add rdx,rcx
-    lea rcx,[layers]
-.ip_mark:
-    test rdx,rdx
-    jz .ip_marked
-    mov rax,[rcx+DG]
-    test rax,rax
-    jz .ip_mark_up
-    mov qword [rax+tensor.imma],2
-.ip_mark_up:
-    mov rax,[rcx+DU]
-    test rax,rax
-    jz .ip_mark_next
-    mov qword [rax+tensor.imma],2
-.ip_mark_next:
-    add rcx,320
-    dec rdx
-    jmp .ip_mark
-.ip_marked:
     xor r12d,r12d
     xor r15d,r15d                   ; largest in-place tensor
     mov r13,tensor_index
