@@ -1327,7 +1327,20 @@ gpu_init:
     jz      .err23
     mov     [rbx + GPU_HCH_COMP], eax
 
-    ; Attach compute class: try ADA_COMPUTE_A (0xC9C0, SM89) then fallback to AMPERE_COMPUTE_B (0xC7C0, SM86)
+    ; Attach compute class: try BLACKWELL_COMPUTE_B (0xCEC0, SM120), then ADA_COMPUTE_A (0xC9C0, SM89),
+    ; then AMPERE_COMPUTE_B (0xC7C0, SM86). SM120 callers must build QMD v05 themselves.
+    mov     edi, [rbx + GPU_HCH_COMP]
+    mov     esi, BLACKWELL_COMPUTE_B
+    xor     edx, edx
+    xor     ecx, ecx
+    mov     r8d, [rbx + GPU_HROOT]
+    call    rm_alloc
+    test    eax, eax
+    jz      .try_sm89_comp
+    mov     dword [rbx + GPU_COMPUTE_CLASS], BLACKWELL_COMPUTE_B
+    mov     dword [rbx + GPU_SASS_VERSION], QMD_SASS_SM120
+    jmp     .comp_ok
+.try_sm89_comp:
     mov     edi, [rbx + GPU_HCH_COMP]
     mov     esi, ADA_COMPUTE_A
     xor     edx, edx
@@ -1415,7 +1428,19 @@ gpu_init:
     jz      .err28
     mov     [rbx + GPU_HCH_COPY], eax
 
+    ; Copy class: BLACKWELL_DMA_COPY_B (0xCAB5) first, then AMPERE_DMA_COPY_B (0xC7B5)
     mov     edi, eax
+    mov     esi, BLACKWELL_DMA_COPY_B
+    xor     edx, edx
+    xor     ecx, ecx
+    mov     r8d, [rbx + GPU_HROOT]
+    call    rm_alloc
+    test    eax, eax
+    jz      .try_ampere_copy
+    mov     dword [rbx + GPU_COPY_CLASS], BLACKWELL_DMA_COPY_B
+    jmp     .copy_ok
+.try_ampere_copy:
+    mov     edi, [rbx + GPU_HCH_COPY]
     mov     esi, AMPERE_DMA_COPY_B
     xor     edx, edx
     xor     ecx, ecx
@@ -1423,6 +1448,8 @@ gpu_init:
     call    rm_alloc
     test    eax, eax
     jz      .err29
+    mov     dword [rbx + GPU_COPY_CLASS], AMPERE_DMA_COPY_B
+.copy_ok:
     mov     [rbx + GPU_HOBJ_COPY], eax
 
     lea     rdx, [rel g_tmp_params]
@@ -1593,7 +1620,8 @@ gpu_init:
     xor     ecx, ecx
     mov     dword [r8 + rcx*4], NVM_HDR(4, NVC7C0_SET_OBJECT, 1)
     inc     ecx
-    mov     dword [r8 + rcx*4], AMPERE_DMA_COPY_B
+    mov     eax, [rbx + GPU_COPY_CLASS]
+    mov     [r8 + rcx*4], eax
     inc     ecx
     mov     dword [r8 + rcx*4], NVM_HDR(0, NVC56F_SEM_ADDR_LO, 5)
     inc     ecx

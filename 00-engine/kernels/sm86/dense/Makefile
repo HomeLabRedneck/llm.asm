@@ -77,6 +77,12 @@ test-sampling: $(BUILD)/sampling.o $(BUILD)/math.o $(BUILD)/syscalls.o
 	$(LD) -shared -Bsymbolic -z noexecstack -o $(BUILD)/test-sampling.so $^
 	python3 test_sampling.py $(BUILD)/test-sampling.so
 
+test-hello-sm120: $(BUILD)/nvrm.o | $(BUILD)
+	python3 gen_sm120_hello.py $(PTXAS) $(QMD_HDR) $(BUILD)/sm120_hello.inc
+	$(NASM) $(NASMFLAGS) -I$(BUILD)/ -o $(BUILD)/test_hello_sm120.o test_hello_sm120.asm
+	$(LD) $(LDFLAGS) -o $(BUILD)/test_hello_sm120 $(BUILD)/nvrm.o $(BUILD)/test_hello_sm120.o
+	timeout 30 $(BUILD)/test_hello_sm120
+
 test-hello: $(BUILD)/nvrm.o | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $(BUILD)/test_hello.o test_hello.asm
 	$(LD) $(LDFLAGS) -o $(BUILD)/test_hello $(BUILD)/nvrm.o $(BUILD)/test_hello.o
