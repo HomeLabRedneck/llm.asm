@@ -1035,6 +1035,16 @@ k_gemm_imma_64x128_q8_0:
     ; Wait bar 0..3 (mask=15): persistent scale loader predicates
     S_ISETP_U32_I       CMP_LT, P2, R0, 64,  CTRL_WAIT(15, 1) ; P2: warps 0..1 load sw
     S_ISETP_U32_I       CMP_GE, P3, R0, 128, CTRL_ALU(2)      ; P3: warps 4..7 load sx
+%ifdef SM120
+    ; dual GEMM: y tiles >= c0[0x1b8] belong to the second tensor (W2 = c0[0x1a8])
+    S_MOV_C0            R58, 0x1b8, CTRL_ALU(1)
+    S_MOV_C0            R62, 0x1a8, CTRL_ALU(1)
+    S_MOV_C0            R63, 0x1ac, CTRL_ALU(5)
+    S_IADD3_I           R59, R58, -1, RZ, CTRL_ALU(5)       ; 0 (off) -> 0xffffffff
+    S_ISETP_U32_R       CMP_GT, P6, R1, R59, CTRL_YLD(13)
+    S_MOV_I             R60, 0xffffffff, CTRL_ALU(5)
+    S_IMAD_R            R1, R58, R60, R1, CTRL_ALU(5), PRED_P6 ; y -= split
+%endif
 
     ; Cooperative 256-thread load coords for [64, 64B]: row_ld = tid>>2 (0..63), chunk_ld = tid&3 (0..3)
     S_SHF_R_U32_I       R8, R0, 2, CTRL_ALU(1)              ; row_ld
@@ -1053,6 +1063,10 @@ k_gemm_imma_64x128_q8_0:
     ; Global A ptr (R96:R97) = W_va + (bm_idx*64 + row_ld)*W_row_stride + chunk_ld*16
     S_MOV_C0            R96, 0x168, CTRL_ALU(1)
     S_MOV_C0            R97, 0x16c, CTRL_ALU(1)
+%ifdef SM120
+    S_MOV_R             R96, R62, CTRL_ALU(1), PRED_P6
+    S_MOV_R             R97, R63, CTRL_ALU(1), PRED_P6
+%endif
     S_IMAD_I            R11, R1, 64, R8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R96, R11, R5, R96, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R96, R9, 16, R96, CTRL_ALU(2)
@@ -1072,6 +1086,10 @@ k_gemm_imma_64x128_q8_0:
     ; Warps 0..1 (P2): sw_ptr = W_va + (bm_idx*64 + tid)*W_row_stride + K; s_st_sc = 0x3000 + tid*4
     S_MOV_C0            R102, 0x168, CTRL_ALU(1)
     S_MOV_C0            R103, 0x16c, CTRL_ALU(1)
+%ifdef SM120
+    S_MOV_R             R102, R62, CTRL_ALU(1), PRED_P6
+    S_MOV_R             R103, R63, CTRL_ALU(1), PRED_P6
+%endif
     S_IMAD_I            R11, R1, 64, R0, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R102, R11, R5, R102, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R102, R4, 1, R102, CTRL_ALU(2)
@@ -1448,6 +1466,19 @@ k_gemm_imma_64x128_q8_0:
 
     S_LOP3_I            R19, R0, 15, LOP3_AND, CTRL_ALU(6)  ; m4_idx (0..15)
     S_SHL_I             R19, R19, 2, CTRL_ALU(6)            ; m_loc (0,4..60)
+%ifdef SM120
+    S_MOV_C0            R58, 0x1b8, CTRL_ALU(1)             ; dual: Y2, M2 for the second tensor
+    S_MOV_C0            R60, 0x1b0, CTRL_ALU(1)
+    S_MOV_C0            R61, 0x1b4, CTRL_ALU(1)
+    S_MOV_C0            R62, 0x1bc, CTRL_ALU(5)
+    S_IADD3_I           R59, R58, -1, RZ, CTRL_ALU(5)
+    S_ISETP_U32_R       CMP_GT, P6, R1, R59, CTRL_WAIT_YLD(2, 13)
+    S_MOV_I             R63, 0xffffffff, CTRL_ALU(5)
+    S_IMAD_R            R1, R58, R63, R1, CTRL_ALU(1), PRED_P6
+    S_MOV_R             R12, R60, CTRL_ALU(1), PRED_P6
+    S_MOV_R             R13, R61, CTRL_ALU(1), PRED_P6
+    S_MOV_R             R16, R62, CTRL_ALU(5), PRED_P6
+%endif
     S_IMAD_I            R21, R1, 64, R19, CTRL_WAIT(6, 6)   ; m_glob (wait bar 1+2)
     S_SHL_I             R22, R2, 7, CTRL_ALU(6)             ; b_base = bn_idx * 128
 %ifdef SM120

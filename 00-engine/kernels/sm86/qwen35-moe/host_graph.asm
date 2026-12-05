@@ -1011,6 +1011,7 @@ emit_fast_gemv:
     ; Split K over grid z when the grid underfills the GPU (170 SMs x 2 CTAs). CTA z > 0
     ; writes a partial into sgate (dead outside the dense FFN); k_splitk_add then adds
     ; the partials into Y in a fixed order, so results stay deterministic.
+    mov dword [args+0x58],0         ; no dual tensor unless set below
     mov r8d,[rbx+tensor.k]
     shr r8d,6                       ; 64-byte K steps
     mov [args+0x38],r8d             ; steps per CTA (no split)
@@ -1070,6 +1071,35 @@ emit_fast_gemv:
     mov [sk_y],r13
     jmp .sk_launch
 .sk_none:
+    ; Dual launch: a second tensor with the same input appends its y tiles (better SM fill)
+    mov r9,[dual_t]
+    test r9,r9
+    jz .dual_none
+    cmp dword [r9+tensor.type],8
+    jne .dual_none
+    cmp qword [r9+tensor.imma],0
+    je .dual_none
+    mov r10d,[r9+tensor.k]
+    cmp r10d,[rbx+tensor.k]
+    jne .dual_none
+    mov r10,[r9+tensor.row]
+    cmp r10,[rbx+tensor.row]
+    jne .dual_none
+    mov r10d,[r9+tensor.n]
+    test r10d,63
+    jnz .dual_none
+    mov rax,[r9+tensor.imma]
+    mov [args+0x48],rax
+    mov rax,[dual_y]
+    mov [args+0x50],rax
+    mov eax,[grid_y]
+    mov [args+0x58],eax
+    mov [args+0x5c],r10d
+    shr r10d,6
+    add [grid_y],r10d
+    mov qword [dual_done],1
+    jmp .imma_launch
+.dual_none:
 %endif
     cmp eax,40
     jae .imma_launch
@@ -1769,6 +1799,13 @@ emit_one_layer:
     jmp .dn_conv
 
 .dn_sep_proj:
+%ifdef SM120
+    mov rax,[r13+Z]                 ; z rides along with qkv when both take the IMMA path
+    mov [dual_t],rax
+    mov rax,[sz]
+    mov [dual_y],rax
+    mov qword [dual_done],0
+%endif
     mov rdi,[r13+QKV]
     mov rsi,[sx_norm]
     mov rdx,[sqkv]
@@ -1776,6 +1813,11 @@ emit_one_layer:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
+%ifdef SM120
+    mov qword [dual_t],0
+    cmp qword [dual_done],0
+    jne .dn_z_done
+%endif
     mov rdi,[r13+Z]
     mov rsi,[sx_norm]
     mov rdx,[sz]
@@ -1783,6 +1825,9 @@ emit_one_layer:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
+%ifdef SM120
+.dn_z_done:
+%endif
     mov rdi,[r13+ALPHA]
     mov rsi,[sx_norm]
     mov rdx,[sa]
@@ -3302,6 +3347,9 @@ emit_decode_quant:
 %ifdef SM120
 section .bss
 ffn_gu_t: resb tensor_size        ; gate|up as one tensor (adjacent planar rows)
+dual_t: resq 1                    ; second tensor for a dual IMMA launch (same input)
+dual_y: resq 1
+dual_done: resq 1
 state_dev: resq 1
 state_sys: resq 1
 sk_y: resq 1
