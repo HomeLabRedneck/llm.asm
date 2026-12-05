@@ -967,7 +967,11 @@ emit_fast_gemv:
     and esi,-128
     mov dword [grid_y],1
     mov dword [grid_z],1
+%ifdef SM120
+    OP_EX k_quant_q8_v2,rsi,256,40,1024
+%else
     OP_EX k_quant_q8_batch,rsi,256,32,1024
+%endif
 .quantized:
     mov [args+0x00],r13
     mov rax,[rbx+tensor.imma]
@@ -2172,6 +2176,34 @@ emit_one_layer:
     call emit_fast_gemv
     mov rax,[ffwidth]
     mov [temp],rax
+%ifdef SM120
+    ; Prefill: SwiGLU and the down projection's Q8 quantization in one kernel. It also
+    ; writes the f32 result, so a non-IMMA down projection still reads valid input.
+    cmp qword [batch],16
+    jb .sm120_swiglu_vec
+    test dword [ffwidth],255
+    jnz .sm120_swiglu_vec
+    ARG64_AT 0x00,[imma_q]
+    ARG64_AT 0x08,[imma_sc]
+    ARG64_AT 0x10,[sup]
+    mov rax,[state_va]
+    sub rax,8
+    mov [args+0x18],rax
+    mov eax,[ffwidth]
+    mov [args+0x20],eax
+    ARG64_AT 0x28,[sgate]
+    ARG64_AT 0x30,[sup]
+    mov rax,[sup]
+    mov [imma_input],rax
+    mov esi,[batch]
+    add esi,127
+    and esi,-128
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_swiglu_quant_v2,rsi,256,64,1024
+    jmp .dense_down
+.sm120_swiglu_vec:
+%endif
     mov eax,[batch]
     mov [grid_y],eax
     VECTOR k_swiglu,[sup],[sgate],[sup],[temp],[temp]

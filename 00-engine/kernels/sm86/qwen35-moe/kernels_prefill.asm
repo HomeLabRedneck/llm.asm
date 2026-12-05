@@ -1967,8 +1967,10 @@ KERNEL %1
 ; k_delta128_prefill, SM120 layout ("v2").
 ;   Blackwell SHFL latency is high, so the upstream layout (4 k per lane, 5 butterfly
 ;   rounds per dot, two dependent dots per token = 10 serial rounds) is latency-bound.
-;   Here a lane holds 16 consecutive k of DCPL columns: 8 lanes share a column group,
-;   4 groups per warp, so a dot needs 3 rounds. The output dot uses the OLD state:
+;   Here a lane holds 16 k of DCPL columns: 8 lanes share a column group,
+;   4 groups per warp, so a dot needs 3 rounds. The 16 are interleaved, k = 32m + 4kl + j,
+;   so each q/k/state LDG.128 reads one 128 B line (contiguous slices took 4 lines each
+;   and their L1 wavefronts delayed the shuffles: 728 -> 510 cycles/step without q loads). The output dot uses the OLD state:
 ;     d = k.s, u = beta*(v - g*d), s' = g*s + k*u,
 ;     o = q.s'/sqrt(128) = (g*(q.s) + (q.k)*u)/sqrt(128)
 ;   so k.s, q.s and q.k reduce together: 3 serial rounds per token instead of 10.
@@ -2002,8 +2004,8 @@ KERNEL %1
     ; %1 bank base, %2 scoreboard, %3 predicate
     %assign _m 0
     %rep 4
-        S_LDG_E_128    (%1+4*_m), R6, (16*_m), CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
-        S_LDG_E_128    (%1+16+4*_m), R4, (16*_m), CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+        S_LDG_E_128    (%1+4*_m), R6, (128*_m), CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+        S_LDG_E_128    (%1+16+4*_m), R4, (128*_m), CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
         %assign _m _m+1
     %endrep
 %if DCPL == 2
@@ -2098,9 +2100,11 @@ KERNEL %1
     %endrep
     S_NOP CTRL_ALU(4)
     D2_T 2
-    D2_ROUND 4, %1, 0, (6*DCPL)
+    ; masks 1,2,4: the same 8-lane tree as 4,2,1, a different fp32 grouping (4,2,1 measured
+    ; logit cosine 0.9966 on one formatted prompt vs 0.9986 here; both are rounding noise)
+    D2_ROUND 1, %1, 0, (6*DCPL)
     D2_ROUND 2, %1, (6*DCPL), (11*DCPL)
-    D2_ROUND 1, %1, (11*DCPL), (16*DCPL)
+    D2_ROUND 4, %1, (11*DCPL), (16*DCPL)
     D2_T 3
     ; u_j = beta*(v_j - g*dk_j); o_j = (g*dq_j + qk*u_j)/sqrt(128)
     %assign _j 0
@@ -2187,10 +2191,10 @@ KERNEL %1
     S_IMAD_I            R1,  R21, DCPL, R1, CTRL_ALU(1)     ; col0 = v_base + cg*DCPL
     S_LOP3_I            R0,  R0, 7, LOP3_AND, CTRL_ALU(6)   ; kl (0..7)
 
-    ; kh = h & (Hk - 1); k_elem = kh*128 + kl*16
+    ; kh = h & (Hk - 1); k_elem = kh*128 + kl*4 (lane k: 32m + 4kl + j)
     S_IADD3_I           R23, R18, -1, RZ, CTRL_ALU(6)
     S_LOP3_R            R23, R2, R23, LOP3_AND, CTRL_ALU(6)
-    S_SHL_I             R21, R0, 4, CTRL_ALU(6)             ; kl * 16
+    S_SHL_I             R21, R0, 2, CTRL_ALU(6)             ; kl * 4
     S_IMAD_I            R23, R23, 128, R21, CTRL_ALU(6)
 
     S_IMAD_WIDE_U32_I   R4,  R23, 4, R4,  CTRL_ALU(1)       ; q_ptr
@@ -2199,14 +2203,14 @@ KERNEL %1
     S_IMAD_WIDE_U32_I   R10, R2,  4, R10, CTRL_ALU(1)       ; g_ptr
     S_IMAD_WIDE_U32_I   R12, R2,  4, R12, CTRL_ALU(1)       ; beta_ptr
     S_IMAD_WIDE_U32_I   R16, R1,  4, R16, CTRL_ALU(1)       ; out_ptr
-    S_IMAD_I            R23, R1, 128, R21, CTRL_ALU(6)      ; col0*128 + kl*16
+    S_IMAD_I            R23, R1, 128, R21, CTRL_ALU(6)      ; col0*128 + kl*4
     S_IMAD_WIDE_U32_I   R14, R23, 4, R14, CTRL_ALU(6)       ; state_ptr
 
     %assign _j 0
     %rep DCPL
         %assign _m 0
         %rep 4
-            S_LDG_E_128 (32+16*_j+4*_m), R14, (512*_j+16*_m), CTRL_WR(2+_j, 1)
+            S_LDG_E_128 (32+16*_j+4*_m), R14, (512*_j+128*_m), CTRL_WR(2+_j, 1)
             %assign _m _m+1
         %endrep
         %assign _j _j+1
@@ -2254,7 +2258,7 @@ KERNEL %1
     %rep DCPL
         %assign _m 0
         %rep 4
-            S_STG_E_128 R14, (512*_j+16*_m), (32+16*_j+4*_m), CTRL_ALU(4)
+            S_STG_E_128 R14, (512*_j+128*_m), (32+16*_j+4*_m), CTRL_ALU(4)
             %assign _m _m+1
         %endrep
         %assign _j _j+1
@@ -2272,6 +2276,266 @@ KERNEL %1
     FINISH
 %endmacro
 DELTA2_PREFILL k_delta128_prefill
+; ============================================================================
+; k_quant_q8_v2 (SM120 replacement for k_quant_q8_batch, same args/output, bit-identical)
+;   Upstream: one element per thread, a 5-round SHFL max per 32-block and byte stores,
+;   which Blackwell's SHFL latency makes slow. Here a thread owns 8 consecutive elements
+;   (two LDG.128), a 32-block spans 4 lanes (2 rounds), and the 8 bytes go out as one
+;   STG.64. The quantization arithmetic is the same op sequence as upstream.
+;   grid_x = B_pad, block = 256, regs = 40
+;   c0[0x160] u64 out_q8_va [B_pad, K] s8   c0[0x168] u64 out_sc_va [B_pad, K/32] f32
+;   c0[0x170] u64 in_va [B, K] f32          c0[0x178] u64 state_va ([+16] = B)
+;   c0[0x180] u32 K (multiple of 256)
+; ============================================================================
+KERNEL k_quant_q8_v2
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)          ; out_q8_va
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)          ; out_sc_va
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)          ; in_va
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)         ; state_va
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x180, CTRL_ALU(5)         ; K
+    S_LDG_E             R13, R10, 16, CTRL_WR(2, 1)     ; B
+    S_SHF_R_U32_I       R14, R12, 5, CTRL_WAIT(3, 6)    ; K/32
+    S_IMAD_WIDE_U32_R   R4, R1, R12, R4, CTRL_ALU(1)    ; q8 row
+    S_IMAD_R            R15, R1, R14, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R15, 4, R6, CTRL_ALU(1)     ; scale row
+    S_IMAD_R            R15, R1, R12, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)     ; input row
+    S_SHL_I             R16, R0, 3, CTRL_ALU(1)         ; e = tid*8
+    S_LOP3_I            R2, R0, 3, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(1)  ; first lane of a 32-block writes its scale
+    S_ISETP_U32_R       CMP_GE, P1, R16, R12, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P6, R1, R13, CTRL_WAIT_YLD(4, 13) ; valid row (pad rows: zeros -> scale 0, q 0)
+    S_BRA               .end, PRED_P1, CTRL_ALU(5)
+.lp:
+    S_IADD3_I           R14, R16, 2048, RZ, CTRL_WAIT(1, 1) ; last iteration's stores have read their registers
+    S_IMAD_WIDE_U32_I   R18, R16, 4, R8, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P1, R14, R12, CTRL_YLD(13) ; next iteration out of range (tested at the bottom)
+    S_IADD3_I           R20, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R21, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R22, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R23, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R24, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R25, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R26, RZ, 0, RZ, CTRL_ALU(1)
+    S_IADD3_I           R27, RZ, 0, RZ, CTRL_ALU(1)
+    S_LDG_E_128         R20, R18, 0, CTRL_WR(3, 1), PRED_P6
+    S_LDG_E_128         R24, R18, 16, CTRL_WR(3, 1), PRED_P6
+    S_IMAD_WIDE_U32_I   R28, R16, 1, R4, CTRL_ALU(1)    ; q8 address
+    S_SHF_R_U32_I       R2, R16, 5, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R30, R2, 4, R6, CTRL_ALU(1)     ; scale address
+    S_FMAX_ABS_R        R17, RZ, R20, CTRL_WAIT(8, 1)
+    S_FMAX_ABS_R        R3, RZ, R24, CTRL_ALU(3)
+    S_FMAX_ABS_R        R17, R17, R21, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, R3, R25, CTRL_ALU(4)
+    S_FMAX_ABS_R        R17, R17, R22, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, R3, R26, CTRL_ALU(4)
+    S_FMAX_ABS_R        R17, R17, R23, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, R3, R27, CTRL_ALU(5)
+    S_FMAX_R            R17, R17, R3, CTRL_ALU(5)
+    S_SHFL_BFLY         R3, R17, 1, CTRL_WR(4, 1)
+    S_FMAX_R            R17, R17, R3, CTRL_WAIT(16, 5)
+    S_SHFL_BFLY         R3, R17, 2, CTRL_WR(4, 1)
+    S_FMAX_R            R17, R17, R3, CTRL_WAIT(16, 5)
+    S_FMUL_I            R3, R17, F32_INV_127, CTRL_ALU(1)
+    S_MUFU              MUFU_RCP, R2, R17, CTRL_WR(1, 1)
+    S_FSETP_R           CMP_GT, P2, R17, RZ, CTRL_YLD(13) ; SM120: predicate consumers need the yield bit
+    S_STG_E             R30, 0, R3, CTRL_RD(0, 1), PRED_P5
+    S_FSEL_R            R2, R2, RZ, P2, CTRL_WAIT(2, 6)
+    S_FMUL_I            R2, R2, F32_127, CTRL_ALU(6)
+    %assign _x 20
+    %rep 8
+        S_FMUL_R        _x, _x, R2, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    %assign _x 20
+    %rep 8
+        S_F2I_S32_RN    _x, _x, CTRL_WR(1, 1)
+        %assign _x _x+1
+    %endrep
+    S_IMIN_S32_I        R20, R20, 127, CTRL_WAIT(2, 1)
+    %assign _x 21
+    %rep 7
+        S_IMIN_S32_I    _x, _x, 127, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    %assign _x 20
+    %rep 8
+        S_IMAX_S32_I    _x, _x, -127, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    S_PRMT_I            R20, R20, 0x0040, R21, CTRL_ALU(1)  ; {., ., q1, q0}
+    S_PRMT_I            R22, R22, 0x0040, R23, CTRL_ALU(1)
+    S_PRMT_I            R24, R24, 0x0040, R25, CTRL_ALU(1)
+    S_PRMT_I            R26, R26, 0x0040, R27, CTRL_ALU(4)
+    S_PRMT_I            R20, R20, 0x5410, R22, CTRL_ALU(1)  ; {q3, q2, q1, q0}
+    S_PRMT_I            R21, R24, 0x5410, R26, CTRL_ALU(5)  ; {q7, q6, q5, q4}
+    S_STG_E_64          R28, 0, R20, CTRL_RD(0, 1)
+    S_IADD3_I           R16, R16, 2048, RZ, CTRL_ALU(1)
+    S_BRA               .lp, PRED_NP1, CTRL_ALU(5)
+.end:
+    S_EXIT              PRED_PT, CTRL_WAIT(1, 5) ; SM120 frees registers at EXIT: wait until the stores read them
+    FINISH
+; ============================================================================
+; k_swiglu_quant_v2 (SM120): k_swiglu followed by k_quant_q8_v2 in one pass.
+;   out = up * (gate * sigmoid(gate)), the same op sequence as k_swiglu, written
+;   as f32 for the B valid rows, then quantized exactly like k_quant_q8_v2
+;   (pad rows b >= B quantize zeros). Bit-identical to the two kernels in a row.
+;   grid_x = B_pad, block = 256, regs = 64
+;   c0[0x160] u64 out_q8_va [B_pad, K] s8   c0[0x168] u64 out_sc_va [B_pad, K/32] f32
+;   c0[0x170] u64 up_va [B, K] f32          c0[0x178] u64 state_va ([+16] = B)
+;   c0[0x180] u32 K (multiple of 256)
+;   c0[0x188] u64 gate_va [B, K] f32        c0[0x190] u64 out_va [B, K] f32
+; ============================================================================
+KERNEL k_swiglu_quant_v2
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)          ; out_q8_va
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)          ; out_sc_va
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)          ; up_va
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R48, 0x188, CTRL_ALU(1)         ; gate_va
+    S_MOV_C0            R49, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R52, 0x190, CTRL_ALU(1)         ; out_va
+    S_MOV_C0            R53, 0x194, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)         ; state_va
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x180, CTRL_ALU(5)         ; K
+    S_LDG_E             R13, R10, 16, CTRL_WR(2, 1)     ; B
+    S_SHF_R_U32_I       R14, R12, 5, CTRL_WAIT(3, 6)    ; K/32
+    S_IMAD_WIDE_U32_R   R4, R1, R12, R4, CTRL_ALU(1)    ; q8 row
+    S_IMAD_R            R15, R1, R14, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R15, 4, R6, CTRL_ALU(1)     ; scale row
+    S_IMAD_R            R15, R1, R12, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)     ; up row
+    S_IMAD_WIDE_U32_I   R48, R15, 4, R48, CTRL_ALU(1)   ; gate row
+    S_IMAD_WIDE_U32_I   R52, R15, 4, R52, CTRL_ALU(1)   ; out row
+    S_SHL_I             R16, R0, 3, CTRL_ALU(1)         ; e = tid*8
+    S_LOP3_I            R2, R0, 3, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(1)  ; first lane of a 32-block writes its scale
+    S_ISETP_U32_R       CMP_GE, P1, R16, R12, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P6, R1, R13, CTRL_WAIT_YLD(4, 13) ; valid row (pad rows: zeros -> scale 0, q 0)
+    S_BRA               .end, PRED_P1, CTRL_ALU(5)
+.lp:
+    S_IADD3_I           R14, R16, 2048, RZ, CTRL_WAIT(1, 1) ; last iteration's stores have read their registers
+    S_IMAD_WIDE_U32_I   R18, R16, 4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R50, R16, 4, R48, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R54, R16, 4, R52, CTRL_ALU(4)
+    S_ISETP_U32_R       CMP_GE, P1, R14, R12, CTRL_YLD(13) ; next iteration out of range (tested at the bottom)
+    %assign _x 20
+    %rep 8
+        S_IADD3_I       _x, RZ, 0, RZ, CTRL_ALU(1)
+        S_IADD3_I       (_x+12), RZ, 0, RZ, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_LDG_E_128         R20, R18, 0, CTRL_WR(3, 1), PRED_P6
+    S_LDG_E_128         R24, R18, 16, CTRL_WR(3, 1), PRED_P6
+    S_LDG_E_128         R32, R50, 0, CTRL_WR(2, 1), PRED_P6
+    S_LDG_E_128         R36, R50, 16, CTRL_WR(2, 1), PRED_P6
+    S_IMAD_WIDE_U32_I   R28, R16, 1, R4, CTRL_ALU(1)    ; q8 address
+    S_SHF_R_U32_I       R2, R16, 5, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R30, R2, 4, R6, CTRL_ALU(1)     ; scale address
+    ; sigmoid(g) = rcp(ex2(g * -log2 e) + 1);  out = up * (g * sigmoid(g))
+    S_FMUL_I            R40, R32, 0xbfb8aa3b, CTRL_WAIT(4, 1)
+    %assign _x 1
+    %rep 7
+        S_FMUL_I        (R40+_x), (R32+_x), 0xbfb8aa3b, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _x 0
+    %rep 8
+        S_MUFU          MUFU_EX2, (R40+_x), (R40+_x), CTRL_WR(1, 1)
+        %assign _x _x+1
+    %endrep
+    S_FADD_I            R40, R40, 0x3f800000, CTRL_WAIT(2, 1)
+    %assign _x 1
+    %rep 7
+        S_FADD_I        (R40+_x), (R40+_x), 0x3f800000, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    %assign _x 0
+    %rep 8
+        S_MUFU          MUFU_RCP, (R40+_x), (R40+_x), CTRL_WR(1, 1)
+        %assign _x _x+1
+    %endrep
+    S_FMUL_R            R40, R32, R40, CTRL_WAIT(2, 1)
+    %assign _x 1
+    %rep 7
+        S_FMUL_R        (R40+_x), (R32+_x), (R40+_x), CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_FMUL_R            R20, R20, R40, CTRL_WAIT(8, 1)
+    %assign _x 1
+    %rep 7
+        S_FMUL_R        (R20+_x), (R20+_x), (R40+_x), CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    S_STG_E_128         R54, 0, R20, CTRL_RD(0, 1), PRED_P6
+    S_STG_E_128         R54, 16, R24, CTRL_RD(0, 1), PRED_P6
+    S_FMAX_ABS_R        R17, RZ, R20, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, RZ, R24, CTRL_ALU(4)
+    S_FMAX_ABS_R        R17, R17, R21, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, R3, R25, CTRL_ALU(4)
+    S_FMAX_ABS_R        R17, R17, R22, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, R3, R26, CTRL_ALU(4)
+    S_FMAX_ABS_R        R17, R17, R23, CTRL_ALU(1)
+    S_FMAX_ABS_R        R3, R3, R27, CTRL_ALU(5)
+    S_FMAX_R            R17, R17, R3, CTRL_ALU(5)
+    S_SHFL_BFLY         R3, R17, 1, CTRL_WR(4, 1)
+    S_FMAX_R            R17, R17, R3, CTRL_WAIT(16, 5)
+    S_SHFL_BFLY         R3, R17, 2, CTRL_WR(4, 1)
+    S_FMAX_R            R17, R17, R3, CTRL_WAIT(16, 5)
+    S_FMUL_I            R3, R17, F32_INV_127, CTRL_ALU(1)
+    S_MUFU              MUFU_RCP, R2, R17, CTRL_WR(1, 1)
+    S_FSETP_R           CMP_GT, P2, R17, RZ, CTRL_YLD(13) ; SM120: predicate consumers need the yield bit
+    S_STG_E             R30, 0, R3, CTRL_RD(0, 1), PRED_P5
+    S_FSEL_R            R2, R2, RZ, P2, CTRL_WAIT(2, 6)
+    S_FMUL_I            R2, R2, F32_127, CTRL_WAIT(1, 6) ; f32 stores have read R20..R27
+    %assign _x 20
+    %rep 8
+        S_FMUL_R        _x, _x, R2, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    %assign _x 20
+    %rep 8
+        S_F2I_S32_RN    _x, _x, CTRL_WR(1, 1)
+        %assign _x _x+1
+    %endrep
+    S_IMIN_S32_I        R20, R20, 127, CTRL_WAIT(2, 1)
+    %assign _x 21
+    %rep 7
+        S_IMIN_S32_I    _x, _x, 127, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    %assign _x 20
+    %rep 8
+        S_IMAX_S32_I    _x, _x, -127, CTRL_ALU(1)
+        %assign _x _x+1
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    S_PRMT_I            R20, R20, 0x0040, R21, CTRL_ALU(1)  ; {., ., q1, q0}
+    S_PRMT_I            R22, R22, 0x0040, R23, CTRL_ALU(1)
+    S_PRMT_I            R24, R24, 0x0040, R25, CTRL_ALU(1)
+    S_PRMT_I            R26, R26, 0x0040, R27, CTRL_ALU(4)
+    S_PRMT_I            R20, R20, 0x5410, R22, CTRL_ALU(1)  ; {q3, q2, q1, q0}
+    S_PRMT_I            R21, R24, 0x5410, R26, CTRL_ALU(5)  ; {q7, q6, q5, q4}
+    S_STG_E_64          R28, 0, R20, CTRL_RD(0, 1)
+    S_IADD3_I           R16, R16, 2048, RZ, CTRL_ALU(1)
+    S_BRA               .lp, PRED_NP1, CTRL_ALU(5)
+.end:
+    S_EXIT              PRED_PT, CTRL_WAIT(1, 5) ; SM120 frees registers at EXIT: wait until the stores read them
+    FINISH
 %else
 DELTA_PREFILL k_delta128_prefill, 8
 %endif
