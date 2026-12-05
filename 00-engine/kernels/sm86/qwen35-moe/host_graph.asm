@@ -931,8 +931,16 @@ emit_fast_gemv:
     add rdx,[weights]
     test edx,7
     jnz .try_q8_gemv
+%ifdef SM120
+    cmp qword [batch],64
+    jae .imma_batch_ok
+    cmp byte [imma_inplace],0       ; dense SM120: planar weights take IMMA for B >= 16
+    je .hmma
+.imma_batch_ok:
+%else
     cmp qword [batch],64
     jb .hmma
+%endif
     cmp byte [use_imma],0
     je .hmma
     cmp qword [rbx+tensor.imma],0
@@ -1061,6 +1069,13 @@ emit_fast_gemv:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
+%ifdef SM120
+    cmp byte [imma_inplace],0
+    je .q8_4w_ok
+    cmp qword [rbx+tensor.imma],0
+    jne .q8_1w                      ; planar tensor: k_gemv_q8_4w reads Q8_0 blocks
+.q8_4w_ok:
+%endif
     test r9d,r9d
     jz .q8_1w
     cmp ecx,1024
@@ -2087,6 +2102,19 @@ emit_one_layer:
     jne .dense_sep
     test dword [dim],255
     jnz .dense_sep
+%ifdef SM120
+    cmp byte [imma_inplace],0
+    je .dense_fused
+    mov r9,[rax+tensor.offset]
+    add r9,[weights]
+    cmp [rax+tensor.imma],r9
+    je .dense_sep                   ; packed in place: fused kernel reads Q8_0 blocks
+    mov r9,[rbx+tensor.offset]
+    add r9,[weights]
+    cmp [rbx+tensor.imma],r9
+    je .dense_sep
+.dense_fused:
+%endif
     ; Fused Q8_0 Gate+Up+SwiGLU reading sx_norm ONCE!
     mov r8,[weights]
     mov r9,[rax+tensor.offset]
@@ -3017,8 +3045,119 @@ emit_decode_quant:
 .done:
     ret
 
+%ifdef SM120
+section .bss
+imma_inplace: resb 1
+section .text
+%endif
 ; Each IMMA row holds K signed bytes followed by K/32 FP16 scales.
 prepare_imma_weights:
+%ifdef SM120
+    cmp qword [experts],0
+    jne .size
+    mov byte [imma_inplace],1
+    ; Pre-mark dense FFN gate/up (imma = 2): left in Q8_0 (HMMA prefill, fused decode).
+    mov rdx,[nlayer]
+    movzx ecx,byte [mtp_ready]
+    add rdx,rcx
+    lea rcx,[layers]
+.ip_mark:
+    test rdx,rdx
+    jz .ip_marked
+    mov rax,[rcx+DG]
+    test rax,rax
+    jz .ip_mark_up
+    mov qword [rax+tensor.imma],2
+.ip_mark_up:
+    mov rax,[rcx+DU]
+    test rax,rax
+    jz .ip_mark_next
+    mov qword [rax+tensor.imma],2
+.ip_mark_next:
+    add rcx,320
+    dec rdx
+    jmp .ip_mark
+.ip_marked:
+    xor r12d,r12d
+    xor r15d,r15d                   ; largest in-place tensor
+    mov r13,tensor_index
+.ip_size:
+    mov r8,[r13+tensor.imma]
+    mov qword [r13+tensor.imma],0
+    cmp dword [r13+tensor.type],8
+    jne .ip_next
+    cmp dword [r13+tensor.experts],1
+    jne .ip_next
+    cmp dword [r13+tensor.k],4096
+    ja .ip_next
+    test dword [r13+tensor.k],255
+    jnz .ip_next
+    mov rax,[r13+tensor.name]
+    cmp qword [rax],4
+    jb .ip_next
+    cmp dword [rax+8],'blk.'
+    jne .ip_next
+    cmp r8,2
+    je .ip_next
+    mov qword [r13+tensor.imma],-1
+    mov rax,[r13+tensor.bytes]
+    cmp rax,r15
+    cmova r15,rax
+.ip_next:
+    add r13,tensor_size
+    inc r12
+    cmp r12,[tensor_count]
+    jb .ip_size
+    test r15,r15
+    jz .ip_no_temp
+    mov rdi,r15
+    xor esi,esi
+    call alloc_checked
+    mov r14,rax                     ; temp for in-place packing
+.ip_no_temp:
+    mov rax,[qmd_pool]
+    mov [target_pool],rax
+    xor r12d,r12d
+    mov r13,tensor_index
+.ip_pack:
+    mov rax,[r13+tensor.imma]
+    test rax,rax
+    jz .ip_advance
+    mov rax,[r13+tensor.offset]
+    add rax,[weights]
+    mov [r13+tensor.imma],rax       ; planar rows overwrite the Q8_0 blocks
+    mov [args+0x00],r14
+    mov [args+0x08],rax
+    ARG32_AT 0x10,[r13+tensor.k]
+    ARG32_AT 0x14,[r13+tensor.row]
+    mov eax,[r13+tensor.n]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    mov esi,[r13+tensor.k]
+    shr esi,8
+    OP_EX k_q8_planar,rsi,256,32,1024
+    push r12
+    push r13
+    push r14
+    push r15
+    call flush_graph
+    mov rsi,[rsp+8]
+    mov rax,[rsp+16]
+    mov rdi,[rax+tensor.imma]
+    mov rdx,[rax+tensor.bytes]
+    call gpu_dma_copy
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+.ip_advance:
+    add r13,tensor_size
+    inc r12
+    cmp r12,[tensor_count]
+    jb .ip_pack
+    call flush_graph
+    ret
+%endif
     xor r12d,r12d
     xor r15d,r15d
     mov r13,tensor_index

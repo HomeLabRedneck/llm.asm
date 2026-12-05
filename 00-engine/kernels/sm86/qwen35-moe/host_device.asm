@@ -2,9 +2,6 @@
 ; 1 KiB slots. Blackwell (SM120 build): 384 B QMD v05 + cbuf0 at +0x200 holding
 ; 224 driver dwords, args at +0x380 -> 2 KiB slots.
 %ifdef SM120
-%ifdef PROFILE_QMD
-%error "PROFILE_QMD is not ported to QMD v05"
-%endif
 %include "qmd_v05.inc"
 extern g_gpu
 %define QSLOT_SHIFT 11
@@ -801,6 +798,19 @@ profile_prepare:
     mov rdi,qmd_host
     xor ecx,ecx
 .stamp:
+%ifdef SM120
+    ; REL0 four-word structure: 32-bit payload + 64-bit end timestamp (ctrl 0x9)
+    mov rax,rdx
+    mov [rdi+Q5_RELEASE_SEMAPHORE0_ADDR_LOWER_DW*4],eax
+    shr rax,32
+    Q5_PUT rdi,RELEASE_SEMAPHORE0_ADDR_UPPER,eax
+    and dword [rdi+Q5_REL0_CTRL_DW*4],(~Q5_REL0_MASK) & 0xffffffff
+    or dword [rdi+Q5_REL0_CTRL_DW*4],0x9
+    mov eax,[profile_ids+rcx*4]
+    mov QMD_REL0_PAYLOAD(rdi),rax
+    add rdx,16
+    add rdi,1<<QSLOT_SHIFT
+%else
     mov rax,rdx
     mov [rdi+96],eax
     shr rax,32
@@ -810,6 +820,7 @@ profile_prepare:
     mov [rdi+104],eax
     add rdx,16
     add rdi,1024
+%endif
     inc ecx
     cmp rcx,rbx
     jb .stamp
