@@ -16,6 +16,9 @@ def main():
     p.add_argument("--gpu", type=int, required=True)
     p.add_argument("--prefix", action="append", type=int, default=[], metavar="N",
                    help="also compare the first N IDs of the 835-token input")
+    p.add_argument("--reference-model", metavar="GGUF",
+                   help="model the reference runs (default: MODEL). Pass the weights dequantized to F32 "
+                        "to score against fp32 ground truth instead of a second int8-activation pipeline")
     cfg = p.parse_args()
     failures = []
     native = [cfg.executable, "-m", cfg.model, "--gpu", str(cfg.gpu), "--kv-fp16"]
@@ -37,7 +40,8 @@ def main():
                 path.write_bytes(raw_ids)
                 output = subprocess.check_output(native + ["--input-ids", str(path), "--dump-logits"], timeout=90)
                 actual = array.array("f", output)
-                ref = subprocess.check_output([cfg.reference, cfg.model], input=raw_ids, env=env, timeout=180)
+                ref = subprocess.check_output([cfg.reference, cfg.reference_model or cfg.model],
+                                              input=raw_ids, env=env, timeout=600)
                 expected = array.array("f", ref)
                 assert actual and len(actual) == len(expected)
                 cosine = (sum(x*y for x, y in zip(actual, expected)) /
