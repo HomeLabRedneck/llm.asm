@@ -1771,8 +1771,21 @@ emit_one_layer:
     mov dword [grid_y],1
     mov dword [grid_z],1
     mov rsi,[valuewidth]
+%ifdef SM120
+%ifndef DCPL
+%define DCPL 1
+%endif
+%ifndef D2NB
+%define D2NB 3
+%endif
+; SM120 hangs unless the top 2 allocated registers are unused (+2 below)
+%define D2_REGS (((32+16*DCPL+36*D2NB+20+2)+7)/8*8)
+    shr rsi,3+DCPL                  ; v2: 16*DCPL value columns per CTA
+    OP_EX k_delta128_prefill,rsi,128,D2_REGS,1024
+%else
     shr rsi,5
     OP_EX k_delta128_prefill,rsi,128,128,1024
+%endif
     jmp .dn_after_delta
 
 .dn_delta_fast:

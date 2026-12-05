@@ -1954,7 +1954,327 @@ KERNEL %1
     %endrep
     FINISH
 %endmacro
+%ifdef SM120
+%ifndef DCPL
+%define DCPL 1
+%endif
+%ifndef D2NB
+%define D2NB 3
+%endif
+; SM120 hangs unless the top 2 allocated registers are unused (+2 below)
+%define D2_REGS (((32+16*DCPL+36*D2NB+20+2)+7)/8*8)
+; ============================================================================
+; k_delta128_prefill, SM120 layout ("v2").
+;   Blackwell SHFL latency is high, so the upstream layout (4 k per lane, 5 butterfly
+;   rounds per dot, two dependent dots per token = 10 serial rounds) is latency-bound.
+;   Here a lane holds 16 consecutive k of DCPL columns: 8 lanes share a column group,
+;   4 groups per warp, so a dot needs 3 rounds. The output dot uses the OLD state:
+;     d = k.s, u = beta*(v - g*d), s' = g*s + k*u,
+;     o = q.s'/sqrt(128) = (g*(q.s) + (q.k)*u)/sqrt(128)
+;   so k.s, q.s and q.k reduce together: 3 serial rounds per token instead of 10.
+;   With the shorter step, one token of prefetch no longer covers the load latency:
+;   D2NB register banks rotate (prefetch distance D2NB-1), one scoreboard per bank.
+;   grid = valuewidth / (16*DCPL), block = 128, regs = D2_REGS. Same c0 args as upstream.
+; Registers: S[j][i] = 32+16j+i; bank b: k b+0..15, q b+16..31, v b+32.., g b+34, beta b+35
+;   chains A (r: dk_j = j, dq_j = DCPL+j, qk = 2*DCPL), B = A+8 (odd-i partials, then
+;   shuffle temps), u_j = D2_U+j, o_j = D2_O+j. Scoreboards: 0 shfl/STG, 1..D2NB banks,
+;   5 load address reads, 4 D2PROF probe (needs D2NB <= 3).
+; ============================================================================
+%define D2_NC (2*DCPL+1)
+%define D2_BANK(i) (32+16*DCPL+36*(i))
+%define D2_A D2_BANK(D2NB)
+%define D2_B (D2_A+8)
+%define D2_U (D2_A+16)
+%define D2_O (D2_A+18)
+
+; -DD2PROF: per-step clock sums in R24..R30 (timing only; clobbers state[0][0..7])
+%ifndef SR_CLOCKLO
+%define SR_CLOCKLO 0x50
+%endif
+%macro D2_T 1
+%ifdef D2PROF
+    S_S2R               R31, SR_CLOCKLO, CTRL_WR(4, 1)
+    S_IADD3_R           (24+%1), (24+%1), R31, RZ, CTRL_WAIT(16, 2)
+%endif
+%endmacro
+
+%macro D2_READ 3
+    ; %1 bank base, %2 scoreboard, %3 predicate
+    %assign _m 0
+    %rep 4
+        S_LDG_E_128    (%1+4*_m), R6, (16*_m), CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+        S_LDG_E_128    (%1+16+4*_m), R4, (16*_m), CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+        %assign _m _m+1
+    %endrep
+%if DCPL == 2
+    S_LDG_E_64         (%1+32), R8, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+%else
+    S_LDG_E            (%1+32), R8, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+%endif
+    S_LDG_E            (%1+34), R10, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_LDG_E            (%1+35), R12, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+%endmacro
+
+; Advance the input pointers one token (after the previous loads read them).
+%macro D2_ADVANCE 1
+    ; %1 extra wait mask
+    S_IMAD_WIDE_U32_I  R4, R18, 512, R4, CTRL_WAIT(32 | (%1), 1)
+    S_IMAD_WIDE_U32_I  R6, R18, 512, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I  R8, R20, 4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I  R10, R19, 4, R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I  R12, R19, 4, R12, CTRL_ALU(6)
+%endmacro
+
+; One multiply into chain r for element i: a = bank reg, b = bank reg or state reg.
+%macro D2_MAC 4
+    ; %1 chain r, %2 i, %3 a reg, %4 b reg
+    %if %2 < 2
+        S_FMUL_R (D2_A + (%2)*8 + (%1)), %3, %4, CTRL_ALU(1)
+    %elif (%2 & 1) == 0
+        S_FFMA_R (D2_A + (%1)), %3, %4, (D2_A + (%1)), CTRL_ALU(1)
+    %else
+        S_FFMA_R (D2_B + (%1)), %3, %4, (D2_B + (%1)), CTRL_ALU(1)
+    %endif
+%endmacro
+
+; Partial dots of bank %1 against the current state: A (even i) and B (odd i).
+%macro D2_PARTIALS 1
+    %assign _i 0
+    %rep 16
+        %assign _j 0
+        %rep DCPL
+            D2_MAC _j, _i, (%1+_i), (32+16*_j+_i)
+            D2_MAC (DCPL+_j), _i, (%1+16+_i), (32+16*_j+_i)
+            %assign _j _j+1
+        %endrep
+        D2_MAC (2*DCPL), _i, (%1+16+_i), (%1+_i)
+        %assign _i _i+1
+    %endrep
+%endmacro
+
+; S *= g for state regs [%2, %3) (filler between shuffle rounds); g in bank %1
+%macro D2_DECAY 3
+    %assign _s %2
+    %rep (%3-%2)
+        S_FMUL_R (32+_s), (32+_s), (%1+34), CTRL_ALU(1)
+        %assign _s _s+1
+    %endrep
+%endmacro
+
+%macro D2_ROUND 4
+    ; %1 lane xor mask, %2 bank, %3..%4 decay range
+    %assign _r 0
+    %rep D2_NC
+        S_SHFL_BFLY (D2_B+_r), (D2_A+_r), %1, CTRL_WR(0, 1)
+        %assign _r _r+1
+    %endrep
+    D2_DECAY %2, %3, %4
+    %assign _r 0
+    %rep D2_NC
+        %if _r == 0
+            S_FADD_R (D2_A+_r), (D2_A+_r), (D2_B+_r), CTRL_WAIT(1, 1)
+        %else
+            S_FADD_R (D2_A+_r), (D2_A+_r), (D2_B+_r), CTRL_ALU(1)
+        %endif
+        %assign _r _r+1
+    %endrep
+    S_NOP CTRL_ALU(4)
+%endmacro
+
+%macro D2_STEP 4
+    ; %1 active bank, %2 scoreboard of %1, %3 bank to prefetch into, %4 its scoreboard
+    D2_T 0
+    S_ISETP_U32_I      CMP_GT, P3, R3, 1, CTRL_ALU(1)
+    S_ISETP_U32_I      CMP_GT, P4, R3, (D2NB-1), CTRL_ALU(1)
+    D2_ADVANCE (1 << (%2))
+    D2_READ %3, %4, PRED_P4
+    D2_T 1
+    D2_PARTIALS %1
+    S_NOP CTRL_ALU(4)
+    %assign _r 0
+    %rep D2_NC
+        S_FADD_R (D2_A+_r), (D2_A+_r), (D2_B+_r), CTRL_ALU(1)
+        %assign _r _r+1
+    %endrep
+    S_NOP CTRL_ALU(4)
+    D2_T 2
+    D2_ROUND 4, %1, 0, (6*DCPL)
+    D2_ROUND 2, %1, (6*DCPL), (11*DCPL)
+    D2_ROUND 1, %1, (11*DCPL), (16*DCPL)
+    D2_T 3
+    ; u_j = beta*(v_j - g*dk_j); o_j = (g*dq_j + qk*u_j)/sqrt(128)
+    %assign _j 0
+    %rep DCPL
+        S_FMUL_R (D2_U+_j), (D2_A+_j), (%1+34), CTRL_ALU(1)
+        S_FMUL_R (D2_O+_j), (D2_A+DCPL+_j), (%1+34), CTRL_ALU(1)
+        %assign _j _j+1
+    %endrep
+    S_NOP CTRL_ALU(4)
+    %assign _j 0
+    %rep DCPL
+        S_FSUB_R (D2_U+_j), (%1+32+_j), (D2_U+_j), CTRL_ALU(1)
+        %assign _j _j+1
+    %endrep
+    S_NOP CTRL_ALU(5)
+    %assign _j 0
+    %rep DCPL
+        S_FMUL_R (D2_U+_j), (D2_U+_j), (%1+35), CTRL_ALU(1)
+        %assign _j _j+1
+    %endrep
+    S_NOP CTRL_ALU(5)
+    %assign _j 0
+    %rep DCPL
+        S_FFMA_R (D2_O+_j), (D2_A+2*DCPL), (D2_U+_j), (D2_O+_j), CTRL_ALU(1)
+        %assign _j _j+1
+    %endrep
+    D2_T 4
+    ; state update s = s*g + k*u (s*g already done in the rounds)
+    %assign _j 0
+    %rep DCPL
+        %assign _i 0
+        %rep 16
+            S_FFMA_R (32+16*_j+_i), (%1+_i), (D2_U+_j), (32+16*_j+_i), CTRL_ALU(1)
+            %assign _i _i+1
+        %endrep
+        %assign _j _j+1
+    %endrep
+    %assign _j 0
+    %rep DCPL
+        S_FMUL_I (D2_O+_j), (D2_O+_j), F32_INV_SQRT128, CTRL_ALU(1)
+        %assign _j _j+1
+    %endrep
+    S_NOP CTRL_ALU(4)
+%if DCPL == 2
+    S_STG_E_64 R16, 0, D2_O, CTRL_RD(0, 1), PRED_P5
+%else
+    S_STG_E R16, 0, D2_O, CTRL_RD(0, 1), PRED_P5
+%endif
+    S_IADD3_I R3, R3, -1, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R16, R19, 512, R16, CTRL_WAIT(1, 6)
+    D2_T 5
+    D2_T 6
+%endmacro
+
+%macro DELTA2_PREFILL 1
+KERNEL %1
+    S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R4,  0x160, CTRL_ALU(1)             ; sq_va
+    S_MOV_C0            R5,  0x164, CTRL_ALU(1)
+    S_MOV_C0            R6,  0x168, CTRL_ALU(1)             ; sk_va
+    S_MOV_C0            R7,  0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8,  0x170, CTRL_ALU(1)             ; sv_va
+    S_MOV_C0            R9,  0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)             ; g_va (sa)
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x180, CTRL_ALU(1)             ; beta_va (sb)
+    S_MOV_C0            R13, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R14, 0x188, CTRL_ALU(1)             ; state_va
+    S_MOV_C0            R15, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R16, 0x190, CTRL_ALU(1)             ; out_va
+    S_MOV_C0            R17, 0x194, CTRL_ALU(1)
+    S_MOV_C0            R18, 0x198, CTRL_ALU(1)             ; Hk
+    S_MOV_C0            R19, 0x19c, CTRL_ALU(1)             ; Hv
+    S_MOV_C0            R20, 0x1a0, CTRL_ALU(1)             ; v_stride
+    S_MOV_C0            R3,  0x1a4, CTRL_ALU(4)             ; T
+
+    S_SHF_R_U32_I       R22, R0, 5, CTRL_WAIT(3, 1)         ; warp (0..3)
+    S_LOP3_I            R0,  R0, 31, LOP3_AND, CTRL_ALU(6)  ; lane
+    S_IMAD_I            R1,  R1, 4, R22, CTRL_ALU(6)        ; warp_global
+    S_SHL_I             R1,  R1, (DCPL + 1), CTRL_ALU(1)    ; v_base = warp_global * 4*DCPL
+    S_SHF_R_U32_I       R21, R0, 3, CTRL_ALU(6)             ; column group (0..3)
+    S_SHF_R_U32_I       R2,  R1, 7, CTRL_ALU(1)             ; h
+    S_IMAD_I            R1,  R21, DCPL, R1, CTRL_ALU(1)     ; col0 = v_base + cg*DCPL
+    S_LOP3_I            R0,  R0, 7, LOP3_AND, CTRL_ALU(6)   ; kl (0..7)
+
+    ; kh = h & (Hk - 1); k_elem = kh*128 + kl*16
+    S_IADD3_I           R23, R18, -1, RZ, CTRL_ALU(6)
+    S_LOP3_R            R23, R2, R23, LOP3_AND, CTRL_ALU(6)
+    S_SHL_I             R21, R0, 4, CTRL_ALU(6)             ; kl * 16
+    S_IMAD_I            R23, R23, 128, R21, CTRL_ALU(6)
+
+    S_IMAD_WIDE_U32_I   R4,  R23, 4, R4,  CTRL_ALU(1)       ; q_ptr
+    S_IMAD_WIDE_U32_I   R6,  R23, 4, R6,  CTRL_ALU(1)       ; k_ptr
+    S_IMAD_WIDE_U32_I   R8,  R1,  4, R8,  CTRL_ALU(1)       ; v_ptr
+    S_IMAD_WIDE_U32_I   R10, R2,  4, R10, CTRL_ALU(1)       ; g_ptr
+    S_IMAD_WIDE_U32_I   R12, R2,  4, R12, CTRL_ALU(1)       ; beta_ptr
+    S_IMAD_WIDE_U32_I   R16, R1,  4, R16, CTRL_ALU(1)       ; out_ptr
+    S_IMAD_I            R23, R1, 128, R21, CTRL_ALU(6)      ; col0*128 + kl*16
+    S_IMAD_WIDE_U32_I   R14, R23, 4, R14, CTRL_ALU(6)       ; state_ptr
+
+    %assign _j 0
+    %rep DCPL
+        %assign _m 0
+        %rep 4
+            S_LDG_E_128 (32+16*_j+4*_m), R14, (512*_j+16*_m), CTRL_WR(2+_j, 1)
+            %assign _m _m+1
+        %endrep
+        %assign _j _j+1
+    %endrep
+    S_ISETP_U32_I CMP_EQ, P5, R0, 0, CTRL_ALU(6)
+%ifdef D2CLK
+    S_ISETP_U32_I CMP_EQ, P6, R1, 0, CTRL_ALU(6)
+%endif
+%ifdef D2PROF
+    %assign _z 24
+    %rep 8
+        S_MOV_I _z, 0, CTRL_ALU(1)
+        %assign _z _z+1
+    %endrep
+    S_ISETP_U32_I CMP_EQ, P6, R1, 0, CTRL_ALU(6)
+%endif
+    S_NOP CTRL_WAIT(12, 1)                                  ; state loads (bars 2, 3)
+    ; tokens 0 .. D2NB-2 into banks 0 .. D2NB-2
+    D2_READ D2_BANK(0), 1, PRED_PT
+    %assign _b 1
+    %rep (D2NB-2)
+        S_ISETP_U32_I  CMP_GT, P4, R3, _b, CTRL_ALU(1)
+        D2_ADVANCE 0
+        D2_READ D2_BANK(_b), (1+_b), PRED_P4
+        %assign _b _b+1
+    %endrep
+%ifdef D2CLK
+    S_S2R               R24, 0x50, CTRL_WR(4, 1)            ; clock
+    S_S2R               R26, 0x52, CTRL_WR(4, 1)            ; globaltimer lo
+    S_NOP CTRL_WAIT(16, 1)
+%endif
+.loop:
+    %assign _b 0
+    %rep D2NB
+        D2_STEP D2_BANK(_b), (1+_b), D2_BANK((_b+D2NB-1) % D2NB), (1+((_b+D2NB-1) % D2NB))
+        %if _b < D2NB-1
+            S_BRA .done, PRED_NP3, CTRL_ALU(5)
+        %else
+            S_BRA .loop, PRED_P3, CTRL_ALU(5)
+        %endif
+        %assign _b _b+1
+    %endrep
+.done:
+    %assign _j 0
+    %rep DCPL
+        %assign _m 0
+        %rep 4
+            S_STG_E_128 R14, (512*_j+16*_m), (32+16*_j+4*_m), CTRL_ALU(4)
+            %assign _m _m+1
+        %endrep
+        %assign _j _j+1
+    %endrep
+%ifdef D2CLK
+    S_S2R               R25, 0x50, CTRL_WR(4, 1)
+    S_S2R               R27, 0x52, CTRL_WR(4, 1)
+    S_NOP CTRL_WAIT(16, 1)
+    S_STG_E_128 R14, 0, R24, CTRL_ALU(4), PRED_P6
+%endif
+%ifdef D2PROF
+    S_STG_E_128 R14, 0, R24, CTRL_ALU(4), PRED_P6
+    S_STG_E_128 R14, 16, R28, CTRL_ALU(4), PRED_P6
+%endif
+    FINISH
+%endmacro
+DELTA2_PREFILL k_delta128_prefill
+%else
 DELTA_PREFILL k_delta128_prefill, 8
+%endif
 
 ; ============================================================================
 ; 9a. k_moe_bucket_p1_cnt
