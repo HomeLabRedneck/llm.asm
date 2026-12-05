@@ -1006,6 +1006,8 @@ emit_fast_gemv:
     mov dword [k_smem_cfg],17
     mov dword [k_prefetch],8192
 %ifdef SM120
+    mov dword [k_shmem],0x6c00      ; cp.async ring
+    mov dword [k_smem_cfg],17
     ; Split K over grid z when the grid underfills the GPU (170 SMs x 2 CTAs). CTA z > 0
     ; writes a partial into sgate (dead outside the dense FFN); k_splitk_add then adds
     ; the partials into Y in a fixed order, so results stay deterministic.
@@ -2262,6 +2264,91 @@ emit_one_layer:
     jmp .dense_down
 
 .dense_sep:
+%ifdef SM120
+    ; Prefill: gate and up are adjacent in the file and packed planar in place, so they are
+    ; one [2*ffwidth, dim] GEMM (448 CTAs at B=512 instead of 2 x 224: better SM fill).
+    cmp qword [batch],16
+    jb .gu_sep
+    test dword [ffwidth],255
+    jnz .gu_sep
+    cmp byte [imma_inplace],0
+    je .gu_sep
+    mov rax,[r13+DG]
+    mov rbx,[r13+DU]
+    cmp dword [rax+tensor.type],8
+    jne .gu_sep
+    cmp dword [rbx+tensor.type],8
+    jne .gu_sep
+    mov r9,[rax+tensor.offset]
+    add r9,[weights]
+    cmp [rax+tensor.imma],r9
+    jne .gu_sep
+    add r9,[rax+tensor.bytes]       ; up must start right after gate
+    cmp [rbx+tensor.imma],r9
+    jne .gu_sep
+    mov r9,[rbx+tensor.offset]
+    add r9,[weights]
+    cmp [rbx+tensor.imma],r9
+    jne .gu_sep
+    mov r9,[rax+tensor.row]
+    cmp r9,[rbx+tensor.row]
+    jne .gu_sep
+    mov r9d,[rax+tensor.k]
+    cmp r9d,[rbx+tensor.k]
+    jne .gu_sep
+    mov r9d,[rax+tensor.n]
+    cmp r9d,[ffwidth]
+    jne .gu_sep
+    cmp r9d,[rbx+tensor.n]
+    jne .gu_sep
+    mov r9,[sz]                     ; sqkv..sz (sqkv + sconv) holds CHUNK x 2*ffwidth f32?
+    sub r9,[sqkv]
+    mov r10d,[ffwidth]
+    imul r10,CHUNK*8
+    cmp r9,r10
+    jb .gu_sep
+    lea rdi,[rel ffn_gu_t]
+    mov rsi,rax
+    mov ecx,tensor_size
+    rep movsb
+    lea rdi,[rel ffn_gu_t]
+    shl dword [rdi+tensor.n],1
+    shl qword [rdi+tensor.bytes],1
+    mov rsi,[sx_norm]
+    mov rdx,[sqkv]
+    xor ecx,ecx
+    xor r8d,r8d
+    xor r9d,r9d
+    call emit_fast_gemv
+    mov rax,[ffwidth]
+    mov [temp],rax
+    ARG64_AT 0x00,[imma_q]
+    ARG64_AT 0x08,[imma_sc]
+    mov rax,[ffwidth]
+    shl rax,2
+    add rax,[sqkv]
+    mov [args+0x10],rax             ; up = second half of each row
+    mov rax,[state_va]
+    sub rax,8
+    mov [args+0x18],rax
+    mov eax,[ffwidth]
+    mov [args+0x20],eax
+    ARG64_AT 0x28,[sqkv]            ; gate = first half of each row
+    ARG64_AT 0x30,[sup]
+    mov eax,[ffwidth]
+    shl eax,1
+    mov [args+0x38],eax             ; row stride 2*ffwidth
+    mov rax,[sup]
+    mov [imma_input],rax
+    mov esi,[batch]
+    add esi,127
+    and esi,-128
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_swiglu_quant_v2,rsi,256,64,1024
+    jmp .dense_down
+.gu_sep:
+%endif
     mov rdi,[r13+DG]
     mov rsi,[sx_norm]
     mov rdx,[sgate]
@@ -2295,6 +2382,8 @@ emit_one_layer:
     mov [args+0x20],eax
     ARG64_AT 0x28,[sgate]
     ARG64_AT 0x30,[sup]
+    mov eax,[ffwidth]
+    mov [args+0x38],eax             ; row stride
     mov rax,[sup]
     mov [imma_input],rax
     mov esi,[batch]
@@ -3212,6 +3301,7 @@ emit_decode_quant:
 
 %ifdef SM120
 section .bss
+ffn_gu_t: resb tensor_size        ; gate|up as one tensor (adjacent planar rows)
 state_dev: resq 1
 state_sys: resq 1
 sk_y: resq 1

@@ -83,7 +83,14 @@ def translate_word(word, pc):
     if name == "I2IP.S8.S32.SAT":
         return word | (0x400 << 64), False
 
-    if name.startswith(("LDG", "STG")):
+    if name.startswith("LDGSTS"):
+        # SM120 moves the size field up one bit and the descriptor flag into bit 83
+        sm120 = {0x0b901c44: 0x0b981800, 0x0b921a44: 0x0b9a1400, 0x0b921844: 0x0b9a1000}
+        h32 = hi & 0xFFFFFFFF
+        assert h32 in sm120, f"{pc:#x}: unexpected LDGSTS encoding {h32:#x}"
+        return (lo | ((hi & ~0xFFFFFFFF) | sm120[h32] | DESC_UR) << 64), False
+
+    if name.startswith(("LDG", "STG")) and name != "LDGDEPBAR":
         pos = 32 if name.startswith("LDG") else 64
         assert (word >> pos) & 0x3F == 0x3F, f"{pc:#x}: {name} already uses a descriptor"
         return (word & ~(0x3F << pos)) | (DESC_UR << pos), False

@@ -2392,6 +2392,7 @@ KERNEL k_quant_q8_v2
 ;   c0[0x170] u64 up_va [B, K] f32          c0[0x178] u64 state_va ([+16] = B)
 ;   c0[0x180] u32 K (multiple of 256)
 ;   c0[0x188] u64 gate_va [B, K] f32        c0[0x190] u64 out_va [B, K] f32
+;   c0[0x198] u32 gate/up row stride in elements (K, or 2K for a fused gate|up GEMM)
 ; ============================================================================
 KERNEL k_swiglu_quant_v2
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -2408,6 +2409,9 @@ KERNEL k_swiglu_quant_v2
     S_MOV_C0            R53, 0x194, CTRL_ALU(1)
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)         ; state_va
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+%ifdef SM120
+    S_MOV_C0            R56, 0x198, CTRL_ALU(1)         ; gate/up row stride (elements)
+%endif
     S_MOV_C0            R12, 0x180, CTRL_ALU(5)         ; K
     S_LDG_E             R13, R10, 16, CTRL_WR(2, 1)     ; B
     S_SHF_R_U32_I       R14, R12, 5, CTRL_WAIT(3, 6)    ; K/32
@@ -2415,8 +2419,14 @@ KERNEL k_swiglu_quant_v2
     S_IMAD_R            R15, R1, R14, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R15, 4, R6, CTRL_ALU(1)     ; scale row
     S_IMAD_R            R15, R1, R12, RZ, CTRL_ALU(6)
+%ifdef SM120
+    S_IMAD_R            R57, R1, R56, RZ, CTRL_ALU(6)   ; row * stride (gate|up may share rows)
+    S_IMAD_WIDE_U32_I   R8, R57, 4, R8, CTRL_ALU(1)     ; up row
+    S_IMAD_WIDE_U32_I   R48, R57, 4, R48, CTRL_ALU(1)   ; gate row
+%else
     S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(1)     ; up row
     S_IMAD_WIDE_U32_I   R48, R15, 4, R48, CTRL_ALU(1)   ; gate row
+%endif
     S_IMAD_WIDE_U32_I   R52, R15, 4, R52, CTRL_ALU(1)   ; out row
     S_SHL_I             R16, R0, 3, CTRL_ALU(1)         ; e = tid*8
     S_LOP3_I            R2, R0, 3, LOP3_AND, CTRL_ALU(6)

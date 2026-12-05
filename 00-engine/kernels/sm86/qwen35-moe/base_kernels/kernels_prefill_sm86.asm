@@ -1087,7 +1087,11 @@ k_gemm_imma_64x128_q8_0:
     S_IMAD_I            R12, R2, 128, R11, CTRL_ALU(6)      ; b_sc
     S_IMAD_R            R12, R12, R6, RZ, CTRL_ALU(6)       ; b_sc * n_k_blks
     S_IMAD_WIDE_U32_I   R102, R12, 4, R102, CTRL_ALU(2)
+%ifdef SM120
+    S_SHL_I             R106, R11, 3, CTRL_ALU(6)        ; sx [token][2 blocks]
+%else
     S_SHL_I             R106, R11, 2, CTRL_ALU(6)
+%endif
     S_IADD3_I           R106, R106, 0x3200, RZ, CTRL_ALU(4)
 
 .g64x128_ldsm_setup:
@@ -1129,7 +1133,11 @@ k_gemm_imma_64x128_q8_0:
     S_IADD3_I           R111, R111, 0x3000, RZ, CTRL_ALU(2)
     S_SHL_I             R18, R18, 1, CTRL_ALU(6)            ; t * 2
     S_IMAD_I            R112, R16, 32, R18, CTRL_ALU(6)
+%ifdef SM120
+    S_SHL_I             R112, R112, 3, CTRL_ALU(6)
+%else
     S_SHL_I             R112, R112, 2, CTRL_ALU(6)
+%endif
     S_IADD3_I           R112, R112, 0x3200, RZ, CTRL_ALU(2)
 
 %ifdef SM120
@@ -1143,6 +1151,117 @@ k_gemm_imma_64x128_q8_0:
     S_IMAD_WIDE_U32_I   R102, R25, 4,  R102, CTRL_ALU(1), PRED_P2
     S_IMAD_WIDE_U32_I   R102, R25, 8,  R102, CTRL_ALU(6), PRED_P3
 %endif
+%ifdef SM120
+    ; ========================================================================
+    ; SM120: 3-STAGE cp.async PIPELINE (stage = 0x4000; R118 = read stage of step k,
+    ; R119 = write stage = stage of step k+2 = stage of step k-1). One group per step.
+    ; ========================================================================
+    S_MOV_I             R113, 0, CTRL_ALU(1)                ; k
+    S_MOV_I             R118, 0, CTRL_ALU(1)
+    S_MOV_I             R119, 0, CTRL_ALU(4)
+    S_IADD3_R           R60, R104, R119, RZ, CTRL_WAIT(2, 1)        ; previous LDGSTS read R60..R62
+    S_IADD3_R           R61, R105, R119, RZ, CTRL_ALU(1)
+    S_IADD3_R           R62, R106, R119, RZ, CTRL_ALU(5)
+    S_LDGSTS_128        R60, 0, R96, 0, CTRL_RD(1, 1)               ; W   64 rows x 64 B
+    S_LDGSTS_128        R61, 0, R98, 0, CTRL_RD(1, 1)               ; X   tokens 0..63
+    S_LDGSTS_128        R61, 0x1000, R100, 0, CTRL_RD(1, 1)         ; X   tokens 64..127
+    S_LDGSTS_32         R62, 0, R102, 0, CTRL_RD(1, 1), PRED_P2     ; sw  2x fp16 per row
+    S_LDGSTS_64         R62, 0, R102, 0, CTRL_RD(1, 2), PRED_P3     ; sx  2x fp32 per token
+    S_IMAD_WIDE_U32_I   R96,  R115, 64, R96,  CTRL_WAIT(2, 1)       ; LDGSTS read their address regs
+    S_IMAD_WIDE_U32_I   R98,  R115, 64, R98,  CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R100, R115, 64, R100, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R102, R115, 4,  R102, CTRL_ALU(1), PRED_P2
+    S_IMAD_WIDE_U32_I   R102, R115, 8,  R102, CTRL_ALU(1), PRED_P3
+    S_LDGDEPBAR
+    S_MOV_I             R119, 0x3600, CTRL_ALU(1)
+
+.g64x128_c_lp:
+    S_DEPBAR_LE         0, CTRL_ALU(4)                      ; this thread's copies of step k landed
+    S_BAR_SYNC          CTRL_ALU(6)                         ; ... everyone's; stage of step k-1 is free
+    S_IADD3_I           R63, R113, 1, RZ, CTRL_ALU(5)
+    S_ISETP_U32_R       CMP_LT, P4, R63, R114, CTRL_YLD(13) ; prefetch step k+2?
+    S_BRA               .g64x128_c_nopf, PRED_NP4, CTRL_ALU(5)
+    S_IADD3_R           R60, R104, R119, RZ, CTRL_WAIT(2, 1)        ; previous LDGSTS read R60..R62
+    S_IADD3_R           R61, R105, R119, RZ, CTRL_ALU(1)
+    S_IADD3_R           R62, R106, R119, RZ, CTRL_ALU(5)
+    S_LDGSTS_128        R60, 0, R96, 0, CTRL_RD(1, 1)               ; W   64 rows x 64 B
+    S_LDGSTS_128        R61, 0, R98, 0, CTRL_RD(1, 1)               ; X   tokens 0..63
+    S_LDGSTS_128        R61, 0x1000, R100, 0, CTRL_RD(1, 1)         ; X   tokens 64..127
+    S_LDGSTS_32         R62, 0, R102, 0, CTRL_RD(1, 1), PRED_P2     ; sw  2x fp16 per row
+    S_LDGSTS_64         R62, 0, R102, 0, CTRL_RD(1, 2), PRED_P3     ; sx  2x fp32 per token
+.g64x128_c_nopf:
+    S_LDGDEPBAR
+    S_IADD3_R           R120, R107, R118, RZ, CTRL_ALU(1)
+    S_IADD3_R           R121, R108, R118, RZ, CTRL_ALU(1)
+    S_IADD3_R           R122, R109, R118, RZ, CTRL_ALU(1)
+    S_IADD3_R           R123, R110, R118, RZ, CTRL_ALU(1)
+    S_IADD3_R           R124, R111, R118, RZ, CTRL_ALU(1)
+    S_IADD3_R           R125, R112, R118, RZ, CTRL_ALU(5)
+    S_LDSM_16_M88_4     R0,  R120, 0x000, CTRL_WR(2, 1)     ; A0_k0
+    S_LDSM_16_M88_4     R4,  R120, 0x400, CTRL_WR(2, 1)     ; A1_k0
+    S_LDSM_16_M88_4     R8,  R122, 0x000, CTRL_WR(2, 1)     ; B01_k0
+    S_LDSM_16_M88_4     R12, R122, 0x400, CTRL_WR(2, 1)     ; B23_k0
+    S_LDS               R56, R124, 0,  CTRL_WR(3, 1)        ; sw rows g, g+8, g+16, g+24 (k0|k1 fp16)
+    S_LDS               R57, R124, 32, CTRL_WR(3, 1)
+    S_LDS               R58, R124, 64, CTRL_WR(3, 1)
+    S_LDS               R59, R124, 96, CTRL_WR(3, 1)
+    S_LDS_128           R32, R125, 0,   CTRL_WR(3, 1)       ; sx cols 2t,2t+1 x (k0,k1), 4 B frags
+    S_LDS_128           R36, R125, 64,  CTRL_WR(3, 1)
+    S_LDS_128           R40, R125, 128, CTRL_WR(3, 1)
+    S_LDS_128           R44, R125, 192, CTRL_WR(3, 2)
+    S_IMMA_16832_S8     R16, R0, R8,  RZ, CTRL_WAIT(4, 6)
+    S_IMMA_16832_S8     R20, R0, R10, RZ, CTRL_ALU(6)
+    S_IMMA_16832_S8     R24, R0, R12, RZ, CTRL_ALU(6)
+    S_IMMA_16832_S8     R28, R0, R14, RZ, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(8, 1)                             ; scales (LDS) landed
+    S_F16_TO_F32_H0     R48, R56, CTRL_ALU(1)
+    S_F16_TO_F32_H0     R49, R57, CTRL_ALU(1)
+    S_F16_TO_F32_H0     R50, R58, CTRL_ALU(1)
+    S_F16_TO_F32_H0     R51, R59, CTRL_ALU(1)
+    S_F16_TO_F32_H1     R52, R56, CTRL_ALU(1)
+    S_F16_TO_F32_H1     R53, R57, CTRL_ALU(1)
+    S_F16_TO_F32_H1     R54, R58, CTRL_ALU(1)
+    S_F16_TO_F32_H1     R55, R59, CTRL_ALU(4)
+    EMIT_IMMA64x128_ACC8 64, 16, R32, R34, 68, 20, R36, R38, R48, R49
+    S_IMMA_16832_S8     R16, R4, R8,  RZ, CTRL_ALU(1)
+    S_IMMA_16832_S8     R20, R4, R10, RZ, CTRL_ALU(1)
+    EMIT_IMMA64x128_ACC8 72, 24, R40, R42, 76, 28, R44, R46, R48, R49
+    S_IMMA_16832_S8     R24, R4, R12, RZ, CTRL_ALU(1)
+    S_IMMA_16832_S8     R28, R4, R14, RZ, CTRL_ALU(1)
+    EMIT_IMMA64x128_ACC8 80, 16, R32, R34, 84, 20, R36, R38, R50, R51
+    S_LDSM_16_M88_4     R0,  R121, 0x000, CTRL_WR(2, 1)            ; A0_k1
+    S_LDSM_16_M88_4     R4,  R121, 0x400, CTRL_WR(2, 1)            ; A1_k1
+    S_LDSM_16_M88_4     R8,  R123, 0x000, CTRL_WR(2, 1)            ; B01_k1
+    S_LDSM_16_M88_4     R12, R123, 0x400, CTRL_WR(2, 1)            ; B23_k1
+    EMIT_IMMA64x128_ACC8 88, 24, R40, R42, 92, 28, R44, R46, R50, R51
+    S_IMMA_16832_S8     R16, R0, R8,  RZ, CTRL_WAIT(4, 6)
+    S_IMMA_16832_S8     R20, R0, R10, RZ, CTRL_ALU(6)
+    S_IMMA_16832_S8     R24, R0, R12, RZ, CTRL_ALU(6)
+    S_IMMA_16832_S8     R28, R0, R14, RZ, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(8, 1)                             ; scales (LDS) landed
+    EMIT_IMMA64x128_ACC8 64, 16, R33, R35, 68, 20, R37, R39, R52, R53
+    S_IMMA_16832_S8     R16, R4, R8,  RZ, CTRL_ALU(1)
+    S_IMMA_16832_S8     R20, R4, R10, RZ, CTRL_ALU(1)
+    EMIT_IMMA64x128_ACC8 72, 24, R41, R43, 76, 28, R45, R47, R52, R53
+    S_IMMA_16832_S8     R24, R4, R12, RZ, CTRL_ALU(1)
+    S_IMMA_16832_S8     R28, R4, R14, RZ, CTRL_ALU(1)
+    EMIT_IMMA64x128_ACC8 80, 16, R33, R35, 84, 20, R37, R39, R54, R55
+    EMIT_IMMA64x128_ACC8 88, 24, R41, R43, 92, 28, R45, R47, R54, R55
+
+    S_IMAD_WIDE_U32_I   R96,  R115, 64, R96,  CTRL_WAIT(2, 1)       ; LDGSTS read their address regs
+    S_IMAD_WIDE_U32_I   R98,  R115, 64, R98,  CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R100, R115, 64, R100, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R102, R115, 4,  R102, CTRL_ALU(1), PRED_P2
+    S_IMAD_WIDE_U32_I   R102, R115, 8,  R102, CTRL_ALU(1), PRED_P3
+    S_IADD3_R           R119, R118, RZ, RZ, CTRL_ALU(1)     ; step k+1 writes where step k read
+    S_IADD3_I           R118, R118, 0x3600, RZ, CTRL_ALU(1)
+    S_IADD3_I           R113, R113, 1, RZ, CTRL_ALU(5)
+    S_ISETP_U32_I       CMP_GE, P5, R118, 0x6c00, CTRL_YLD(13)
+    S_ISETP_U32_R       CMP_LT, P4, R113, R114, CTRL_YLD(13)
+    S_IADD3_I           R118, RZ, 0, RZ, CTRL_ALU(1), PRED_P5
+    S_BRA               .g64x128_c_lp, PRED_P4, CTRL_ALU(5)
+    S_DEPBAR_LE         0, CTRL_ALU(4)
+%else
     S_MOV_I             R113, 0, CTRL_ALU(4)                ; k_iter = 0
 
     ; --- PROLOGUE: Load k=0 (BK=64) into Stage 0, flip write stage -> Stage 1, BAR.SYNC ---
@@ -1285,6 +1404,7 @@ k_gemm_imma_64x128_q8_0:
     S_BAR_SYNC          CTRL_ALU(6)
     S_BRA               .g64x128_k_lp, PRED_PT, CTRL_ALU(5)
 
+%endif
 .g64x128_k_done:
     S_BAR_SYNC          CTRL_ALU(6)
 

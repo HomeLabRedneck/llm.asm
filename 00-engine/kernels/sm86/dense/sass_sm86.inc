@@ -705,3 +705,28 @@
     dq (0x0000000000000c00 | (%4))
 %endmacro
 %endif
+
+; LDGSTS.E[.BYPASS.128|.64|] [Rs + simm20], [Ra.64 + simm12], ctrl [, pred]   (cp.async)
+; SM86 encodings (ptxas 12.9, desc UR4); sm120.py rewrites the descriptor bits.
+%macro S_LDGSTS_128 5-6 PRED_PT
+    dq (0x0fae | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%3) & 255) << 24) | (((%4) & 0xfff) << 32) | (((%2) & 0xfffff) << 44))
+    dq (0x000000000b901c44 | (%5))
+%endmacro
+%macro S_LDGSTS_64 5-6 PRED_PT
+    dq (0x0fae | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%3) & 255) << 24) | (((%4) & 0xfff) << 32) | (((%2) & 0xfffff) << 44))
+    dq (0x000000000b921a44 | (%5))
+%endmacro
+%macro S_LDGSTS_32 5-6 PRED_PT
+    dq (0x0fae | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%3) & 255) << 24) | (((%4) & 0xfff) << 32) | (((%2) & 0xfffff) << 44))
+    dq (0x000000000b921844 | (%5))
+%endmacro
+; LDGDEPBAR: close the current cp.async group (sets write scoreboard 0)
+%macro S_LDGDEPBAR 0-1 CTRL_WR(0, 1)
+    dq 0x00000000000079af
+    dq (%1)
+%endmacro
+; DEPBAR.LE SB0, n: wait until at most n cp.async groups are pending
+%macro S_DEPBAR_LE 1-2 CTRL_ALU(4)
+    dq (0x000000000000791a | ((0x8000 | (((%1) & 63) << 6)) << 32))
+    dq (%2)
+%endmacro

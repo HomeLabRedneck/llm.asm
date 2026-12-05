@@ -80,7 +80,8 @@ FIELDS = {key: Field(pos, width, kind) for key, pos, width, kind in (
     ("I",32,32,"imm"), ("F",32,32,"float"), ("O",40,24,"offset"),
     ("K",40,14,"cbuf"), ("L",72,8,"uint"), ("H",32,16,"uint"),
     ("N",32,5,"uint"), ("J",53,5,"uint"), ("T",32,50,"target"),
-    ("P",81,3,"pred"), ("Q",87,3,"pred"), ("S",72,8,"special"))}
+    ("P",81,3,"pred"), ("Q",87,3,"pred"), ("S",72,8,"special"),
+    ("G",32,12,"offset"), ("X",44,20,"offset"), ("Y",38,6,"uint"))}
 PATTERNS = {"reg": REGISTER, "pred": PREDICATE, "special": r"SR_[\w.]+",
             "float": FLOAT, "target": rf"(?:{NUMBER}|[A-Za-z_]\w*)"}
 FORMS = {}
@@ -189,6 +190,10 @@ for suffix, size in [(".U8",0), (".S8",1), (".U16",2), ("",4), (".64",5), (".128
     if size >= 2:
         form("LDS" + suffix, 0x984, size << 9, "{D}, [{A}+{O}]")
         form("STS" + suffix, 0x388, size << 9, "[{A}+{O}], {B}")
+for suffix, hi in [(".BYPASS.128", 0x0b901c44), (".64", 0x0b921a44), ("", 0x0b921844)]:
+    form("LDGSTS.E" + suffix, 0xfae, hi, "[{D}+{X}], [{A}.64+{G}]")
+form("LDGDEPBAR", 0x9af, 0)
+form("DEPBAR.LE", 0x80000000091a, 0, "SB0, {Y}")
 for transpose, flag in [("M88",0), ("MT88",0x4000)]:
     for width in (2, 4):
         form(f"LDSM.16.{transpose}.{width}", 0x83b, flag | width << 7, "{D}, [{A}+{O}]")
