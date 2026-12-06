@@ -481,7 +481,11 @@ check_model:
 %include "drivers/nvidia_ga10x/r610_rpc.asm"
 %include "drivers/nvidia_ga10x/radix3.asm"
 %include "drivers/nvidia_ga10x/vbios_fwsec.asm"
+%ifdef GPU_TARGET_GB20X
+%include "drivers/nvidia_gb20x/gmmu_v3.asm"
+%else
 %include "drivers/nvidia_ga10x/gmmu_v2.asm"
+%endif
 %include "drivers/nvidia_ga10x/ga10x_probe.inc"
 %include "drivers/nvidia_gb20x/gb20x_probe.inc"
 %include "drivers/nvidia_ga10x/ga10x_m1.inc"

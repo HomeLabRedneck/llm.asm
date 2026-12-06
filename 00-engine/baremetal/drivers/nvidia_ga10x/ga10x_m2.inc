@@ -14,6 +14,20 @@
 %define M2_AMPERE_CHANNEL_GPFIFO_A      0x0000c56f
 %define M2_AMPERE_COMPUTE_B             0x0000c7c0
 %define M2_AMPERE_DMA_COPY_B            0x0000c7b5
+%define M2_3D_CLASS                     0x0000c797  ; AMPERE_B
+%define M2_PD_ROOT_ENTRIES              4           ; 49-bit v2 PD3
+%ifdef GPU_TARGET_GB20X
+%include "drivers/nvidia_gb20x/sm120_hello_defs.inc"
+; GB202: GPFIFO stays AMPERE_CHANNEL_GPFIFO_A (accepted by GSP-RM on the 5090 in Linux mode)
+%undef M2_AMPERE_COMPUTE_B
+%define M2_AMPERE_COMPUTE_B             0x0000cec0  ; BLACKWELL_COMPUTE_B
+%undef M2_AMPERE_DMA_COPY_B
+%define M2_AMPERE_DMA_COPY_B            0x0000cab5  ; BLACKWELL_DMA_COPY_B
+%undef M2_3D_CLASS
+%define M2_3D_CLASS                     0x0000ce97  ; BLACKWELL_B
+%undef M2_PD_ROOT_ENTRIES
+%define M2_PD_ROOT_ENTRIES              2           ; v3 PD0 = VA bit 56
+%endif
 
 %define M2_CTRL_CE_MTHDBUF_SIZE         0x20802a08
 %define M2_CTRL_GR_CTX_BUF_INFO         0x20800a32
@@ -724,6 +738,10 @@ m2_build_chan_params:
     mov rcx,376
     call m2_zero
     lea rbx,[m2_params]
+%ifdef GPU_TARGET_GB20X
+    mov r13,[m2_vram_cur]               ; RAMIN in VRAM (FECS loads it on ctxsw)
+    add qword [m2_vram_cur],0x200000    ; keep the bump pointer 2 MiB aligned
+%endif
 
     mov [rbx+8],r12                     ; gpFifoOffset (GPU VA)
     mov dword [rbx+16],M2_GPFIFO_ENTRIES ; gpFifoEntries = 4096
@@ -736,7 +754,11 @@ m2_build_chan_params:
     ; instanceMem @ +152 (24B: base, size, addressSpace=1 SYSMEM, cacheAttrib=0 CACHED)
     mov [rbx+152+0],r13
     mov qword [rbx+152+8],4096
+%ifdef GPU_TARGET_GB20X
+    mov dword [rbx+152+16],2          ; ADDR_FBMEM
+%else
     mov dword [rbx+152+16],1
+%endif
     mov dword [rbx+152+20],0
 
     ; userdMem @ +176 (24B)
@@ -748,7 +770,11 @@ m2_build_chan_params:
     ; ramfcMem @ +200 (24B: submem of instanceMem, offset 0, size 512)
     mov [rbx+200+0],r13
     mov qword [rbx+200+8],512
+%ifdef GPU_TARGET_GB20X
+    mov dword [rbx+200+16],2          ; ADDR_FBMEM
+%else
     mov dword [rbx+200+16],1
+%endif
     mov dword [rbx+200+20],0
 
     ; mthdbufMem @ +224 (24B) - give each channel its own 64 KiB slice of m2_mthdbuf!
@@ -907,6 +933,13 @@ ga102_run_m2:
 .skip_boost_log:
 
     ; === Step 3: Allocate RM Client / Device / Subdevice / VASpace / ChGrp / CtxShare ===
+%ifdef GPU_TARGET_GB20X
+    call gb_reg_shadow_fb
+%endif
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_3a,[gsp_log_rm]
+    call nl
+%endif
     ; 3a. NV01_ROOT_CLIENT (0x41)
     mov dword [m2_params],M2_H_CLIENT
     mov edi,M2_H_CLIENT
@@ -1052,7 +1085,7 @@ ga102_run_m2:
     mov dword [rsi+8],0
     lea rax,[m2_gmmu_arena]
     mov [rsi+12],rax
-    mov dword [rsi+20],4                ; 4 entries for 49-bit Ampere PD3
+    mov dword [rsi+20],M2_PD_ROOT_ENTRIES ; root page-directory entries
     mov dword [rsi+24],M2_H_VASPACE
     lea rdi,[m2_rpc_body]
     call set_page_directory
@@ -1102,6 +1135,10 @@ ga102_run_m2:
     say k_m2_rmok
 
     ; === Step 5: Allocate Compute + Copy GPFIFO channels + 0xC7C0 + 0xC7B5 ===
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_5a,[gsp_log_rm]
+    call nl
+%endif
     ; 5a. Compute channel (cid=0)
     mov rdi,M2_VA_GPFIFO_COMP
     lea rsi,[m2_inst_comp]
@@ -1118,6 +1155,202 @@ ga102_run_m2:
     test eax,eax
     jz .err12
 
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_5f2,[gsp_log_rm]
+    call nl
+%endif
+    ; 5f2. Query GR context buffer sizes (0x20800a32) & promote GR ctx buffers (AFTER all TSG channels exist!)
+    lea rdi,[m2_grctx_info]
+    mov rcx,1664
+    call m2_zero
+    mov edi,[m2_static_sum+24]          ; hInternalClient
+    mov esi,[m2_static_sum+40]          ; hInternalSubdevice
+    mov edx,M2_CTRL_GR_CTX_BUF_INFO
+    lea rcx,[m2_grctx_info]
+    mov r8d,1664
+    call m2_rm_control
+    test eax,eax
+    jz .err13
+%ifdef GPU_TARGET_GB20X
+    call gb_dump_grinfo
+%endif
+
+    ; Build NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS (560B) in m2_params for ALL GR ctx buffers
+    lea rdi,[m2_params]
+    mov rcx,560
+    call m2_zero
+    mov dword [m2_params+0],1           ; engineType = GRAPHICS (GR0)
+    mov dword [m2_params+12],M2_H_CLIENT ; hChanClient
+%ifdef GPU_TARGET_GB20X
+    mov dword [m2_params+16],M2_H_CH_COMP ; hObject = compute channel (kgrobjPromoteContext)
+%else
+    mov dword [m2_params+16],M2_H_CHGRP ; hObject = Channel Group
+%endif
+
+    mov r12,0x0000001800000000          ; GPU VA cursor (16 MiB stride = naturally size-aligned!)
+    xor r13d,r13d                       ; entryCount
+    lea r14,[m2_params+48]              ; &promoteEntry[0]
+    lea r15,[m2_grctx_mem]              ; 100% zeroed coherent sysmem cursor!
+
+    ; Macro: M2_ADD_GRBUF bufId, engIdx, bInit, extraBytes
+%ifdef GPU_TARGET_GB20X
+%assign GB_VRAM_GRBUF 1
+%else
+%assign GB_VRAM_GRBUF 0
+%endif
+    %macro M2_ADD_GRBUF 4
+        mov eax,[m2_grctx_info+(%2)*8]  ; exact size in bytes
+        test eax,eax
+        jz %%skip
+        cmp eax,-1
+        je %%skip
+        mov rbp,rax                     ; exact size for PROMOTE_CTX (GSP computes header = size - 0x40600!)
+%ifdef GPU_TARGET_GB20X
+%if %1 == 0
+        add rbp,0xfff                   ; nouveau: ALIGN(size,4K) + 64 per-subctx headers
+        and rbp,-0x1000
+        add rbp,0x40000
+        mov rax,rbp
+%endif
+%endif
+        lea rbx,[rax+(%4)]              ; mapped size with headroom AFTER size so FECS never walks off end!
+%ifdef GPU_TARGET_GB20X
+        show32 k_gb_grbuf,%1
+        show32 k_gb_grsz,ebp
+        call nl
+%if %3 && !GB_VRAM_GRBUF
+        lea rax,[r15+rbx]
+        lea rdx,[m2_grctx_mem+96*1024*1024]
+        cmp rax,rdx
+        ja .err15                       ; sysmem pool too small
+%endif
+%endif
+%if GB_VRAM_GRBUF
+        mov rdi,r12                     ; bind-only buffer: VRAM, 2 MiB pages, L2 cached
+        mov rsi,[m2_vram_cur]
+        mov [gb_grbuf_pa],rsi
+        lea rdx,[rbx+0x1fffff]
+        shr rdx,21
+        mov rax,rdx
+        shl rax,21
+        add [m2_vram_cur],rax
+        xor ecx,ecx                     ; aperture 0 = VIDEO_MEMORY
+        mov r8d,2                       ; privileged, cached (PCF 0x12)
+        call m2_map_pages_2m
+        test eax,eax
+        jz .err13
+%else
+        lea rdx,[rbx+4095]
+        shr rdx,12                      ; num 4K pages
+        ; Map zeroed coherent sysmem at r15 into GMMU v2 at r12 (aperture=2 COH_SYS, vol=1)
+        mov rdi,r12
+        mov rsi,r15
+        mov ecx,2                       ; COH_SYS
+        mov r8d,1                       ; vol=1
+        call m2_map_pages_4k
+        test eax,eax
+        jz .err13
+%endif
+        ; Fill NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ENTRY (32B)
+        %if %3
+%if GB_VRAM_GRBUF
+            mov rax,[gb_grbuf_pa]
+            mov [r14+0],rax             ; gpuPhysAddr (VRAM)
+            mov [r14+16],rbp
+            mov dword [r14+24],4        ; physAttr = VIDMEM(0) | GPU_CACHEABLE_NO(4)
+%else
+            mov [r14+0],r15             ; gpuPhysAddr (zeroed coherent sysmem)
+            mov [r14+16],rbp            ; EXACT reported size (NOT padded!)
+            mov dword [r14+24],5        ; physAttr = COH_SYS(1) | GPU_CACHEABLE_NO(4)
+%endif
+            mov byte [r14+30],1         ; bInitialize = 1
+        %else
+            mov qword [r14+0],0
+            mov qword [r14+16],0
+            mov dword [r14+24],0
+            mov byte [r14+30],0         ; bInitialize = 0 (global CB/pool: bind VA only)
+        %endif
+        mov [r14+8],r12                 ; gpuVirtAddr (mapped 4K VA)
+        mov word [r14+28],%1            ; bufferId
+        mov byte [r14+31],0             ; bNonmapped = 0
+        add r14,32
+        inc r13d
+%if !GB_VRAM_GRBUF
+        lea rax,[rbx+4095]
+        and rax,-4096
+        add r15,rax
+%endif
+%ifdef GPU_TARGET_GB20X
+        lea rax,[r12+rbx+0x3ffffff]     ; next 64 MiB boundary (ATTRIBUTE_CB needs size-order alignment)
+        and rax,-0x4000000
+        mov r12,rax
+%else
+        add r12,0x1000000               ; +16 MiB stride (size-aligned for ATTRIBUTE_CB!)
+%endif
+    %%skip:
+    %endmacro
+
+    ; Put all secondary/global buffers FIRST and MAIN (0) LAST so PATCH/PRIV_MAP/CBs
+    ; are already initialized & bound before MAIN triggers FECS context load!
+%ifdef GPU_TARGET_GB20X
+    M2_ADD_GRBUF 2,  0x10, 1, 0x10000   ; PATCH (init)
+    M2_ADD_GRBUF 3,  0x11, 0, 0x10000   ; BUFFER_BUNDLE_CB
+    M2_ADD_GRBUF 4,  0x12, 0, 0x10000   ; PAGEPOOL
+    M2_ADD_GRBUF 5,  0x13, 0, 0x10000   ; ATTRIBUTE_CB
+    M2_ADD_GRBUF 6,  0x14, 0, 0x10000   ; RTV_CB_GLOBAL
+    M2_ADD_GRBUF 9,  0x17, 1, 0x10000   ; FECS_EVENT (init)
+    ; PRIV_ACCESS_MAP: init, physical only (bNonmapped = 1), as nouveau does
+    mov eax,[m2_grctx_info+0x18*8]
+    mov rbp,rax
+    mov rsi,[m2_vram_cur]
+    lea rdx,[rax+0x1fffff]
+    and rdx,-0x200000
+    add [m2_vram_cur],rdx
+    show32 k_gb_grbuf,10
+    show32 k_gb_grsz,ebp
+    call nl
+    mov [r14+0],rsi
+    mov qword [r14+8],0
+    mov [r14+16],rbp
+    mov dword [r14+24],4
+    mov word [r14+28],10
+    mov byte [r14+30],1
+    mov byte [r14+31],1
+    add r14,32
+    inc r13d
+    M2_ADD_GRBUF 0,  0x00, 1, 0x200000  ; MAIN (init, + per-subctx headers)
+%else
+    M2_ADD_GRBUF 2,  0x10, 1, 0x10000   ; PATCH
+    M2_ADD_GRBUF 3,  0x11, 0, 0x10000   ; BUFFER_BUNDLE_CB
+    M2_ADD_GRBUF 4,  0x12, 0, 0x10000   ; PAGEPOOL
+    M2_ADD_GRBUF 5,  0x13, 0, 0x10000   ; ATTRIBUTE_CB
+    M2_ADD_GRBUF 6,  0x14, 0, 0x10000   ; RTV_CB_GLOBAL
+    M2_ADD_GRBUF 7,  0x15, 0, 0x10000   ; GFXP_POOL
+    M2_ADD_GRBUF 8,  0x16, 1, 0x10000   ; GFXP_CTRL_BLK
+    M2_ADD_GRBUF 9,  0x17, 1, 0x10000   ; FECS_EVENT
+    M2_ADD_GRBUF 10, 0x18, 1, 0x10000   ; PRIV_ACCESS_MAP
+    M2_ADD_GRBUF 11, 0x18, 1, 0x10000   ; UNRESTRICTED_PRIV_ACCESS_MAP
+    M2_ADD_GRBUF 0,  0x00, 1, 0x200000  ; MAIN (LAST! +2 MiB headroom for FECS golden image!)
+%endif
+
+    mov [m2_params+40],r13d             ; entryCount
+    call m2_tlb_invalidate
+    test eax,eax
+    jz .err12
+    ; Single-pass PROMOTE_CTX via RPC_CONTROL (76): init zeroed sysmem PA + bind VA!
+    mov edi,M2_H_CLIENT
+    mov esi,M2_H_SUBDEV
+    mov edx,M2_CTRL_GPU_PROMOTE_CTX
+    lea rcx,[m2_params]
+    mov r8d,560
+    call m2_rm_control
+    test eax,eax
+    jz .err14
+
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_5b,[gsp_log_rm]
+    call nl
+%endif
     ; 5b. Attach AMPERE_COMPUTE_B (0xC7C0) + AMPERE_B (0xC797 3D for first-boot golden GR ctx!)
     mov edi,M2_H_CLIENT
     mov esi,M2_H_CH_COMP
@@ -1132,13 +1365,17 @@ ga102_run_m2:
     mov edi,M2_H_CLIENT
     mov esi,M2_H_CH_COMP
     mov edx,0x42000009                  ; M2_H_OBJ_3D
-    mov ecx,0x0000c797                  ; AMPERE_B (3D)
+    mov ecx,M2_3D_CLASS                 ; 3D class (golden GR ctx)
     xor r8d,r8d
     xor r9d,r9d
     call m2_rm_alloc
     test eax,eax
     jz .err13
 
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_5c,[gsp_log_rm]
+    call nl
+%endif
     ; 5c. Get Compute work submit token
     mov dword [m2_params],-1
     mov edi,M2_H_CLIENT
@@ -1165,103 +1402,34 @@ ga102_run_m2:
     mov eax,[m2_tok_comp]
     mov [m2_tok_copy],eax
 
-    ; 5f2. Query GR context buffer sizes (0x20800a32) & promote GR ctx buffers (AFTER all TSG channels exist!)
-    lea rdi,[m2_grctx_info]
-    mov rcx,1664
-    call m2_zero
-    mov edi,[m2_static_sum+24]          ; hInternalClient
-    mov esi,[m2_static_sum+40]          ; hInternalSubdevice
-    mov edx,M2_CTRL_GR_CTX_BUF_INFO
-    lea rcx,[m2_grctx_info]
-    mov r8d,1664
-    call m2_rm_control
-    test eax,eax
-    jz .err13
-
-    ; Build NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS (560B) in m2_params for ALL GR ctx buffers
+%if 0
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_5f3,[gsp_log_rm]
+    call nl
+%endif
+    ; 5f3. NV2080_CTRL_CMD_GR_CTXSW_PREEMPTION_BIND (112 B): gfx WFI + compute WFI, no buffers.
+    ; Blackwell otherwise defaults to GFXP/CILP, whose PREEMPT/SPILL/BETACB/... buffers we never bind.
     lea rdi,[m2_params]
-    mov rcx,560
+    mov rcx,112
     call m2_zero
-    mov dword [m2_params+0],1           ; engineType = GRAPHICS (GR0)
-    mov dword [m2_params+12],M2_H_CLIENT ; hChanClient
-    mov dword [m2_params+16],M2_H_CHGRP ; hObject = Channel Group (binds BOTH Compute + Copy/GRCE channels!)
-
-    mov r12,0x0000001800000000          ; GPU VA cursor (16 MiB stride = naturally size-aligned!)
-    xor r13d,r13d                       ; entryCount
-    lea r14,[m2_params+48]              ; &promoteEntry[0]
-    lea r15,[m2_grctx_mem]              ; 100% zeroed coherent sysmem cursor!
-
-    ; Macro: M2_ADD_GRBUF bufId, engIdx, bInit, extraBytes
-    %macro M2_ADD_GRBUF 4
-        mov eax,[m2_grctx_info+(%2)*8]  ; exact size in bytes
-        test eax,eax
-        jz %%skip
-        cmp eax,-1
-        je %%skip
-        mov rbp,rax                     ; exact size for PROMOTE_CTX (GSP computes header = size - 0x40600!)
-        lea rbx,[rax+(%4)]              ; mapped size with headroom AFTER size so FECS never walks off end!
-        lea rdx,[rbx+4095]
-        shr rdx,12                      ; num 4K pages
-        ; Map zeroed coherent sysmem at r15 into GMMU v2 at r12 (aperture=2 COH_SYS, vol=1)
-        mov rdi,r12
-        mov rsi,r15
-        mov ecx,2                       ; COH_SYS
-        mov r8d,1                       ; vol=1
-        call m2_map_pages_4k
-        test eax,eax
-        jz .err13
-        ; Fill NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ENTRY (32B)
-        %if %3
-            mov [r14+0],r15             ; gpuPhysAddr (zeroed coherent sysmem)
-            mov [r14+16],rbp            ; EXACT reported size (NOT padded!)
-            mov dword [r14+24],5        ; physAttr = COH_SYS(1) | GPU_CACHEABLE_NO(4)
-            mov byte [r14+30],1         ; bInitialize = 1
-        %else
-            mov qword [r14+0],0
-            mov qword [r14+16],0
-            mov dword [r14+24],0
-            mov byte [r14+30],0         ; bInitialize = 0 (global CB/pool: bind VA only)
-        %endif
-        mov [r14+8],r12                 ; gpuVirtAddr (mapped 4K VA)
-        mov word [r14+28],%1            ; bufferId
-        mov byte [r14+31],0             ; bNonmapped = 0
-        add r14,32
-        inc r13d
-        lea rax,[rbx+4095]
-        and rax,-4096
-        add r15,rax
-        add r12,0x1000000               ; +16 MiB stride (size-aligned for ATTRIBUTE_CB!)
-    %%skip:
-    %endmacro
-
-    ; Put all secondary/global buffers FIRST and MAIN (0) LAST so PATCH/PRIV_MAP/CBs
-    ; are already initialized & bound before MAIN triggers FECS context load!
-    M2_ADD_GRBUF 2,  0x10, 1, 0x10000   ; PATCH
-    M2_ADD_GRBUF 3,  0x11, 0, 0x10000   ; BUFFER_BUNDLE_CB
-    M2_ADD_GRBUF 4,  0x12, 0, 0x10000   ; PAGEPOOL
-    M2_ADD_GRBUF 5,  0x13, 0, 0x10000   ; ATTRIBUTE_CB
-    M2_ADD_GRBUF 6,  0x14, 0, 0x10000   ; RTV_CB_GLOBAL
-    M2_ADD_GRBUF 7,  0x15, 0, 0x10000   ; GFXP_POOL
-    M2_ADD_GRBUF 8,  0x16, 1, 0x10000   ; GFXP_CTRL_BLK
-    M2_ADD_GRBUF 9,  0x17, 1, 0x10000   ; FECS_EVENT
-    M2_ADD_GRBUF 10, 0x18, 1, 0x10000   ; PRIV_ACCESS_MAP
-    M2_ADD_GRBUF 11, 0x18, 1, 0x10000   ; UNRESTRICTED_PRIV_ACCESS_MAP
-    M2_ADD_GRBUF 0,  0x00, 1, 0x200000  ; MAIN (LAST! +2 MiB headroom for FECS golden image!)
-
-    mov [m2_params+40],r13d             ; entryCount
-    call m2_tlb_invalidate
-    test eax,eax
-    jz .err12
-    ; Single-pass PROMOTE_CTX via RPC_CONTROL (76): init zeroed sysmem PA + bind VA!
+    mov dword [m2_params+0],3           ; flags = CILP_SET | GFXP_SET
+    mov dword [m2_params+4],M2_H_CLIENT
+    mov dword [m2_params+8],M2_H_CH_COMP
     mov edi,M2_H_CLIENT
     mov esi,M2_H_SUBDEV
-    mov edx,M2_CTRL_GPU_PROMOTE_CTX
+    mov edx,0x20801211
     lea rcx,[m2_params]
-    mov r8d,560
+    mov r8d,112
     call m2_rm_control
     test eax,eax
-    jz .err14
-
+    jz .err17
+    say k_gb_wfi
+    call nl
+%endif
+%ifdef GPU_TARGET_GB20X
+    show64 k_gb_lp_5g,[gsp_log_rm]
+    call nl
+%endif
     ; 5g. Schedule channel group (bEnable=1, 3 bytes)
     mov dword [m2_params],1
     mov edi,M2_H_CLIENT
@@ -1448,11 +1616,64 @@ ga102_run_m2:
     ; === Step 7: Launch 256-thread Hand-Assembled SM86 SASS Kernel on REAL RTX 3090! ===
     ; Copy SM86 SASS machine code into m2_code_buf (mapped at M2_VA_CODE)
     lea rdi,[m2_code_buf]
+%ifdef GPU_TARGET_GB20X
+    lea rsi,[sm120_hello_kernel]
+    mov ecx,SM120_HELLO_SIZE
+%else
     lea rsi,[m2_sass_hello]
     mov ecx,M2_SASS_HELLO_SIZE
+%endif
     rep movsb
     sfence
 
+%ifdef GPU_TARGET_GB20X
+    ; QMD v05_00 from the ptxas template at m2_qmd_buf+0, cbuf0 at +0x400
+    ; (same layout test_hello_sm120.asm runs on this GPU under Linux).
+    lea rdi,[m2_qmd_buf]
+    xor eax,eax
+    mov ecx,0x3000/8
+    rep stosq
+    lea rdi,[m2_qmd_buf]
+    lea rsi,[q5_hello_template]
+    mov ecx,384
+    rep movsb
+    lea r13,[m2_qmd_buf]
+    mov rax,M2_VA_CODE
+    shr rax,4
+    mov [r13+Q5_PROGRAM_ADDRESS_LOWER_SHIFTED4_DW*4],eax
+    shr rax,32
+    and eax,Q5_PROGRAM_ADDRESS_UPPER_SHIFTED4_MASK
+    or [r13+Q5_PROGRAM_ADDRESS_UPPER_SHIFTED4_DW*4],eax
+    mov rax,M2_VA_CODE
+    shr rax,8
+    mov [r13+Q5_PROGRAM_PREFETCH_ADDR_LOWER_SHIFTED_DW*4],eax
+    shr rax,32
+    and eax,Q5_PROGRAM_PREFETCH_ADDR_UPPER_SHIFTED_MASK
+    or [r13+Q5_PROGRAM_PREFETCH_ADDR_UPPER_SHIFTED_DW*4],eax
+    mov rax,M2_VA_QMD+0x400
+    shr rax,6
+    mov [r13+Q5_CONSTANT_BUFFER_ADDR_LOWER_SHIFTED6_0_DW*4],eax
+    shr rax,32
+    and eax,Q5_CONSTANT_BUFFER_ADDR_UPPER_SHIFTED6_0_MASK
+    or [r13+Q5_CONSTANT_BUFFER_ADDR_UPPER_SHIFTED6_0_DW*4],eax
+    mov rax,M2_VA_QMD+0x2000
+    mov [r13+Q5_RELEASE_SEMAPHORE0_ADDR_LOWER_DW*4],eax
+    shr rax,32
+    and eax,Q5_RELEASE_SEMAPHORE0_ADDR_UPPER_MASK
+    or [r13+Q5_RELEASE_SEMAPHORE0_ADDR_UPPER_DW*4],eax
+    mov dword [r13+Q5_RELEASE_SEMAPHORE0_PAYLOAD_LOWER_DW*4],0x12345678
+    mov dword [r13+Q5_RELEASE_SEMAPHORE0_PAYLOAD_UPPER_DW*4],0xcafebabe
+    ; cbuf0: Blackwell driver window + kernel params (out u64, k u32)
+    mov rax,M2_GPU_SHARED_MEM_WINDOW
+    mov [r13+0x400+188*4],rax
+    mov rax,M2_GPU_LOCAL_MEM_WINDOW
+    mov [r13+0x400+190*4],rax
+    mov dword [r13+0x400+223*4],0xfffdc0
+    mov rax,M2_VA_SMOKE_VRAM
+    mov [r13+0x400+SM120_PARAM_OFF],rax
+    mov dword [r13+0x400+SM120_PARAM_OFF+8],0x1000
+    mfence
+%else
     ; Build QMDv03_00 at m2_qmd_buf+0, cbuf0 at m2_qmd_buf+0x100
     lea rdi,[m2_qmd_buf]
     mov rsi,M2_VA_CODE
@@ -1483,6 +1704,7 @@ ga102_run_m2:
     mov [r13+25*4],eax
     mov dword [r13+26*4],0x12345678
     mov dword [r13+27*4],0xcafebabe
+%endif
 
     ; Compute pushbuffer at m2_pb_buf
     lea r8,[m2_pb_buf]
@@ -1567,6 +1789,27 @@ ga102_run_m2:
     show32 k_m1_sq2,[r12+0x100e60]
     show32 k_gsp_rv,[r12+0x111388]
     call nl
+%ifdef GPU_TARGET_GB20X
+    show32 k_gb_flo,[r12+0xb83080]
+    show32 k_gb_fhi,[r12+0xb83084]
+    show32 k_gb_filo,[r12+0xb83088]
+    show32 k_gb_fihi,[r12+0xb8308c]
+    show32 k_gb_finfo,[r12+0xb83090]
+    show32 k_gb_fst,[r12+0xb83094]
+    call nl
+    call gb_dump_walk
+    call gb_dump_fecs
+    call gb_dump_ramin
+    call gb_dump_faultbuf
+    call gb_dump_fault_virt
+    call gb_dump_shadow
+    lea rdi,[gsp_log_rm]
+    mov esi,64
+    call gb_dump_log
+    lea rdi,[gsp_log_intr]
+    mov esi,64
+    call gb_dump_log
+%endif
     xor eax,eax
     jmp .out
 %endmacro
@@ -1603,3 +1846,6 @@ M2_ERR 24
     pop rbp
     pop rbx
     ret
+%ifdef GPU_TARGET_GB20X
+%include "drivers/nvidia_gb20x/sm120_hello.inc"
+%endif

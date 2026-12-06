@@ -590,6 +590,19 @@ gb20x_boot_gsp:
     call hex
     call nl
     say k_gb_83_ok
+    cmp dword [gsp_rx_wire+16+16],0
+    jne .out
+    mov r12,[gpu_bar0]
+    show32 k_gb_flo,[r12+0xb83080]
+    show32 k_gb_fhi,[r12+0xb83084]
+    show32 k_gb_finfo,[r12+0xb83090]
+    show32 k_gb_fst,[r12+0xb83094]
+    call nl
+    call gb_dump_fecs
+    call ga102_run_m2                   ; milestone 8.4
+    test eax,eax
+    jz .out
+    say k_gb_84_ok
     jmp .out
 
 .dump_logs:
@@ -670,6 +683,45 @@ k_gb_fmcerr:   db ` FMC_ERR(0x14DC)=`,0
 k_gb_ld_ok:    db `GB202: GSP RISC-V lockdown RELEASED, no FMC error - GSP-RM running\r\n`,0
 k_gb_83_ok:    db `GB202: milestone 8.3 GSP_INIT_DONE received\r\n`,0
 k_gb_flush:    db `GB202: FBHUB0 sysmem flush LO=`,0
+k_gb_flo:      db `MMU FAULT addr_lo=`,0
+k_gb_fhi:      db ` addr_hi=`,0
+k_gb_filo:     db ` inst_lo=`,0
+k_gb_fihi:     db ` inst_hi=`,0
+k_gb_finfo:    db ` info=`,0
+k_gb_fst:      db ` status=`,0
+k_gb_walk:     db `GMMU walk VA=`,0
+k_gb_wpa:      db ` -> PA=`,0
+k_gb_wap:      db ` ap=`,0
+k_gb_pde:      db `  entry=`,0
+k_gb_grst:     db `PGRAPH_STATUS=`,0
+k_gb_fcpu:     db ` FECS_CPUCTL=`,0
+k_gb_fmb:      db ` mb=`,0
+k_gb_ramin:    db `RAMIN dw128..175:`,0
+k_gb_nz:       db `GR pool nonzero qwords=`,0
+k_gb_sp:       db ` `,0
+k_gb_nzi:      db ` RAMIN nz=`,0
+k_gb_nzu:      db ` USERD nz=`,0
+k_gb_instpa:   db ` inst_pa=`,0
+k_gb_grbuf:    db `M2 GRBUF id=`,0
+k_gb_grsz:     db ` size=`,0
+k_gb_wfi:      db `M2 GR preemption = WFI/WFI OK`,0
+k_gb_fb:       db `FAULTBUF i/lo/hi/get/put/size:`,0
+k_gb_fbe:      db ` ent:`,0
+k_gb_b2:       db `BAR2 blk lo/hi=`,0
+k_gb_b2e:      db ` e=`,0
+k_gb_fpa:      db `FAULT ent PA=`,0
+k_gb_gsi:      db `GMMU nonreplay fb size/meta=`,0
+k_gb_sfb:      db `SHADOW FB register rmSt=`,0
+k_gb_sput:     db `SHADOW FB get/put=`,0
+k_gb_logput:   db `LOG put=`,0
+k_gb_lp_3a: db `LOGPUT@3a=`,0
+k_gb_lp_5a: db `LOGPUT@5a=`,0
+k_gb_lp_5f2: db `LOGPUT@5f2=`,0
+k_gb_lp_5b: db `LOGPUT@5b=`,0
+k_gb_lp_5c: db `LOGPUT@5c=`,0
+k_gb_lp_5f3: db `LOGPUT@5f3=`,0
+k_gb_lp_5g: db `LOGPUT@5g=`,0
+k_gb_84_ok:    db `GB202: milestone 8.4 PASS - SM120 kernel ran on the RTX 5090 with zero OS\r\n`,0
 k_gb_flushhi:  db ` HI=`,0
 k_gb_sg3_0:    db `FSP SG3: `,0
 k_gb_sg3_1:    db ` `,0
@@ -688,3 +740,718 @@ k_gb_e_rsp:    db `GB202 ERROR: FSP rejected COT / bad response\r\n`,0
 k_gb_e_tm:     db `GB202 ERROR: GSP target mask not released\r\n`,0
 k_gb_e_rpc:    db `GB202 ERROR: queueing init RPCs failed\r\n`,0
 k_gb_e_ld:     db `GB202 ERROR: GSP lockdown not released / FMC error\r\n`,0
+
+; gb_dump_walk: print the raw v3 entries on the path of two VAs (first GR ctx
+; buffer and the pushbuffer) plus gmmu_walk's result. Debug aid for 8.4.
+gb_dump_walk:
+    push rbx
+    push r12
+    mov r12,0x0000001800000000
+    call .one
+    mov r12,0x0000001000020000          ; M2_VA_PB
+    call .one
+    pop r12
+    pop rbx
+    ret
+.one:
+    show64 k_gb_walk,r12
+    call nl
+    mov rbx,[m2_gmmu_ctx+0]             ; PD0 (identity mapped)
+    mov ecx,56
+.lvl:
+    mov rax,r12
+    shr rax,cl
+    and eax,511
+    cmp ecx,56
+    jne .idx
+    and eax,1
+.idx:
+    cmp ecx,21
+    je .dual
+    mov rax,[rbx+rax*8]
+    push rcx
+    push rax
+    show64 k_gb_pde,rax
+    call nl
+    pop rax
+    pop rcx
+    mov rdx,0x000ffffffffff000
+    and rax,rdx
+    jz .done
+    mov rbx,rax
+    sub ecx,9
+    cmp ecx,20
+    jne .lvl
+    inc ecx
+    jmp .lvl
+.dual:
+    and eax,255
+    shl eax,4
+    add rbx,rax
+    show64 k_gb_pde,[rbx]
+    show64 k_gb_pde,[rbx+8]
+    call nl
+    mov rax,[rbx+8]
+    mov rdx,0x000ffffffffff000
+    and rax,rdx
+    jz .done
+    mov rdx,r12
+    shr rdx,12
+    and edx,511
+    show64 k_gb_pde,[rax+rdx*8]
+    call nl
+.done:
+    lea rdi,[m2_gmmu_ctx]
+    mov rsi,r12
+    lea rdx,[gb_walk_out]
+    call gmmu_walk
+    show64 k_gb_wpa,[gb_walk_out]
+    show64 k_gb_wap,[gb_walk_out+8]
+    call nl
+    ret
+
+; gb_dump_fecs: PGRAPH status, FECS CPUCTL and ctxsw mailboxes 0..15
+gb_dump_fecs:
+    push rbx
+    mov rbx,[gpu_bar0]
+    show32 k_gb_grst,[rbx+0x400700]
+    show32 k_gb_fcpu,[rbx+0x409100]
+    call nl
+    xor ecx,ecx
+.mb:
+    push rcx
+    show32 k_gb_fmb,[rbx+0x409800+rcx*4]
+    pop rcx
+    inc ecx
+    cmp ecx,16
+    jb .mb
+    call nl
+    pop rbx
+    ret
+
+; gb_dump_ramin: RAMIN dwords 128..175 of the compute channel + nonzero-qword count of the GR pool
+gb_dump_ramin:
+    push rbx
+    say k_gb_ramin
+    call nl
+    mov ebx,128
+.dw:
+    lea rax,[m2_inst_comp]
+    mov eax,[rax+rbx*4]
+    call hex
+    mov al,' '
+    call emit
+    inc ebx
+    mov eax,ebx
+    and eax,7
+    jnz .nonl
+    call nl
+.nonl:
+    cmp ebx,176
+    jb .dw
+    lea rsi,[m2_grctx_mem]
+    mov ecx,96*1024*1024/8
+    xor ebx,ebx
+.nz:
+    cmp qword [rsi],0
+    je .z
+    inc rbx
+.z:
+    add rsi,8
+    dec ecx
+    jnz .nz
+    show64 k_gb_nz,rbx
+    lea rsi,[m2_inst_comp]
+    mov ecx,512
+    xor ebx,ebx
+.nzi:
+    cmp qword [rsi],0
+    je .zi
+    inc rbx
+.zi:
+    add rsi,8
+    dec ecx
+    jnz .nzi
+    show64 k_gb_nzi,rbx
+    lea rsi,[m2_userd_comp]
+    mov ecx,64
+    xor ebx,ebx
+.nzu:
+    cmp qword [rsi],0
+    je .zu
+    inc rbx
+.zu:
+    add rsi,8
+    dec ecx
+    jnz .nzu
+    show64 k_gb_nzu,rbx
+    lea rax,[m2_inst_comp]
+    show64 k_gb_instpa,rax
+    call nl
+    xor ebx,ebx
+.rd:
+    lea rax,[m2_inst_comp]
+    mov eax,[rax+rbx*4]
+    test eax,eax
+    jz .rdn
+    push rax
+    mov eax,ebx
+    call hex
+    mov al,':'
+    call emit
+    pop rax
+    call hex
+    mov al,' '
+    call emit
+.rdn:
+    inc ebx
+    cmp ebx,1024
+    jb .rd
+    call nl
+    pop rbx
+    ret
+
+
+; gb_dump_grinfo: idx:size/align for nonzero GR ctx buffer info entries 0..0x1f
+gb_dump_grinfo:
+    push rbx
+    xor ebx,ebx
+.e:
+    lea rax,[m2_grctx_info]
+    mov eax,[rax+rbx*8]
+    test eax,eax
+    jz .n
+    mov eax,ebx
+    call hex
+    mov al,':'
+    call emit
+    lea rax,[m2_grctx_info]
+    mov eax,[rax+rbx*8]
+    call hex
+    mov al,'/'
+    call emit
+    lea rax,[m2_grctx_info]
+    mov eax,[rax+rbx*8+4]
+    call hex
+    call nl
+.n:
+    inc ebx
+    cmp ebx,32
+    jb .e
+    pop rbx
+    ret
+
+; gb_dump_faultbuf: VF MMU fault buffers 0/1 (0xB83000+i*32) and up to 8 entries each,
+; read through the BAR0 PRAMIN window (XAL_EP_ZB_BAR0_WINDOW 0x10FD40, VRAM only).
+gb_dump_faultbuf:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,[gpu_bar0]
+    xor r13d,r13d                       ; buffer index
+.buf:
+    say k_gb_fb
+    mov eax,r13d
+    call hex
+    mov ebx,r13d
+    shl ebx,5
+    add rbx,r12
+    mov al,' '
+    call emit
+    mov eax,[rbx+0xb83000]
+    call hex
+    mov al,' '
+    call emit
+    mov eax,[rbx+0xb83004]
+    call hex
+    mov al,' '
+    call emit
+    mov eax,[rbx+0xb83008]
+    call hex
+    mov al,' '
+    call emit
+    mov eax,[rbx+0xb8300c]
+    call hex
+    mov al,' '
+    call emit
+    mov eax,[rbx+0xb83010]
+    call hex
+    call nl
+    mov eax,[rbx+0xb83000]
+    test eax,6                          ; aperture must be LOCAL (vidmem)
+    jnz .next
+    and eax,0xfffff000
+    mov edx,[rbx+0xb83004]
+    shl rdx,32
+    or rax,rdx                          ; buffer PA
+    test rax,rax
+    jz .next
+    mov r14,rax
+    shr rax,16
+    mov edx,[r12+0x10fd40]
+    push rdx
+    mov [r12+0x10fd40],eax
+    mov eax,[r12+0x10fd40]              ; read back (posting)
+    mov rax,r14
+    and eax,0xffff
+    lea r14,[r12+0x700000+rax]          ; CPU ptr to entry 0 via PRAMIN
+    xor ecx,ecx
+.ent:
+    push rcx
+    say k_gb_fbe
+    pop rcx
+    push rcx
+    mov eax,ecx
+    call hex
+    pop rcx
+    xor edx,edx
+.dw:
+    push rcx
+    push rdx
+    mov al,' '
+    call emit
+    pop rdx
+    pop rcx
+    mov eax,ecx
+    shl eax,5
+    lea eax,[rax+rdx*4]
+    mov eax,[r14+rax]
+    push rcx
+    push rdx
+    call hex
+    pop rdx
+    pop rcx
+    inc edx
+    cmp edx,8
+    jb .dw
+    push rcx
+    call nl
+    pop rcx
+    inc ecx
+    cmp ecx,8
+    jb .ent
+    pop rdx
+    mov [r12+0x10fd40],edx
+.next:
+    inc r13d
+    cmp r13d,2
+    jb .buf
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; gb_prd64(rdi=PA, esi=0 vidmem via PRAMIN / else identity sysmem) -> rax  (clobbers rdx,r8)
+gb_prd64:
+    test esi,esi
+    jnz .sys
+    mov r8,[gpu_bar0]
+    mov rax,rdi
+    shr rax,16
+    mov [r8+0x10fd40],eax
+    mov eax,[r8+0x10fd40]
+    mov eax,edi
+    and eax,0xffff
+    lea r8,[r8+0x700000+rax]
+    mov eax,[r8]
+    mov edx,[r8+4]
+    shl rdx,32
+    or rax,rdx
+    ret
+.sys:
+    mov rax,[rdi]
+    ret
+
+; gb_v3pde: rax=PDE -> r13=table PA, r14d=0 vid/1 sys; CF=1 if invalid
+gb_v3pde:
+    test al,1
+    jnz .bad
+    mov edx,eax
+    shr edx,1
+    and edx,3
+    jz .bad
+    xor r14d,r14d
+    cmp edx,1
+    je .ap
+    mov r14d,1
+.ap:
+    mov rdx,0x000ffffffffff000
+    and rax,rdx
+    mov r13,rax
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; gb_bar2_walk(rdi=VA) -> rax=PA (0 = fail), edx=0 vid/1 sys. Prints each entry.
+gb_bar2_walk:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r8,[gpu_bar0]
+    mov ebx,[r8+0xb80f70]
+    mov r15d,[r8+0xb80f74]
+    show32 k_gb_b2,ebx
+    mov eax,r15d
+    call hex
+    mov eax,ebx
+    and eax,0xfffff000
+    shl r15,32
+    or rax,r15
+    mov r13,rax                         ; inst block PA
+    shr ebx,10
+    and ebx,3
+    xor r14d,r14d
+    test ebx,ebx
+    jz .ib
+    mov r14d,1
+.ib:
+    lea rdi,[r13+0x200]                 ; RAMIN dw128/129 = PDB
+    mov esi,r14d
+    call gb_prd64
+    push rax
+    say k_gb_b2e
+    pop rax
+    push rax
+    call hex
+    pop rax
+    mov ebx,eax
+    and ebx,3
+    xor r14d,r14d
+    test ebx,ebx
+    jz .pd
+    mov r14d,1
+.pd:
+    mov rdx,rax
+    shr rdx,32
+    shl rdx,32
+    and eax,0xfffff000
+    or rax,rdx
+    mov r13,rax
+    mov ecx,56
+.lv:
+    mov rax,r12
+    shr rax,cl
+    cmp ecx,21
+    je .dual
+    cmp ecx,56
+    jne .w
+    and eax,1
+    jmp .g
+.w:
+    and eax,511
+.g:
+    lea rdi,[r13+rax*8]
+    mov esi,r14d
+    push rcx
+    call gb_prd64
+    push rax
+    say k_gb_b2e
+    pop rax
+    push rax
+    call hex
+    pop rax
+    call gb_v3pde
+    pop rcx
+    jc .fail
+    sub ecx,9
+    cmp ecx,20
+    jne .lv
+    inc ecx
+    jmp .lv
+.dual:
+    and eax,255
+    shl eax,4
+    mov r15d,eax
+    lea rdi,[r13+r15]
+    mov esi,r14d
+    call gb_prd64
+    mov rbx,rax                         ; big half
+    lea rdi,[r13+r15+8]
+    mov esi,r14d
+    call gb_prd64
+    mov r15,rax                         ; small half
+    say k_gb_b2e
+    mov rax,rbx
+    call hex
+    mov al,'/'
+    call emit
+    mov rax,r15
+    call hex
+    test bl,1
+    jz .notbig
+    mov rax,rbx
+    mov ecx,21
+    jmp .leaf
+.notbig:
+    test r15,r15
+    jz .bigpt
+    mov rax,r15
+    call gb_v3pde
+    jc .fail
+    mov rax,r12
+    shr rax,12
+    and eax,511
+    lea rdi,[r13+rax*8]
+    mov ecx,12
+    jmp .pte
+.bigpt:
+    mov rax,rbx
+    call gb_v3pde
+    jc .fail
+    mov rax,r12
+    shr rax,16
+    and eax,31
+    lea rdi,[r13+rax*8]
+    mov ecx,16
+.pte:
+    mov esi,r14d
+    push rcx
+    call gb_prd64
+    push rax
+    say k_gb_b2e
+    pop rax
+    push rax
+    call hex
+    pop rax
+    pop rcx
+    test al,1
+    jz .fail
+.leaf:
+    mov edx,eax
+    shr edx,1
+    and edx,3
+    setnz dl
+    movzx edx,dl
+    mov rbx,0x000ffffffffff000
+    and rax,rbx
+    mov rbx,1
+    shl rbx,cl
+    dec rbx
+    and rbx,r12
+    or rax,rbx
+    jmp .out
+.fail:
+    xor eax,eax
+    xor edx,edx
+.out:
+    push rax
+    push rdx
+    call nl
+    pop rdx
+    pop rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; gb_dump_fault_virt: fault buffer 0 entries 0..1 through BAR2
+gb_dump_fault_virt:
+    push rbx
+    push r12
+    push r13
+    mov r12,[gpu_bar0]
+    mov eax,[r12+0xb83000]
+    and eax,0xfffff000
+    mov edx,[r12+0xb83004]
+    shl rdx,32
+    or rax,rdx
+    mov rdi,rax
+    call gb_bar2_walk
+    test rax,rax
+    jz .out
+    mov rbx,rax
+    mov r13d,edx
+    push rax
+    say k_gb_fpa
+    pop rax
+    call hex
+    call nl
+    xor ecx,ecx
+.q:
+    push rcx
+    lea rdi,[rbx+rcx*8]
+    mov esi,r13d
+    call gb_prd64
+    call hex
+    mov al,' '
+    call emit
+    pop rcx
+    inc ecx
+    cmp ecx,8                           ; entries 0 and 1 (32 B each)
+    jb .q
+    call nl
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; gb_reg_shadow_fb: NV2080_CTRL_CMD_INTERNAL_GMMU_REGISTER_CLIENT_SHADOW_FAULT_BUFFER (24032 B)
+; queue header at m2_grctx_mem, packet pages at m2_grctx_mem+2 MiB, RPC body at +64 MiB.
+%define GB_SFB_PSIZE 24032
+gb_reg_shadow_fb:
+    push rbx
+    push r12
+    push r13
+    lea rdi,[m2_params]
+    mov rcx,16
+    call m2_zero
+    mov edi,[m2_static_sum+24]
+    mov esi,[m2_static_sum+40]
+    mov edx,0x20800a59                  ; INTERNAL_GMMU_GET_STATIC_INFO
+    lea rcx,[m2_params]
+    mov r8d,16
+    call m2_rm_control
+    test eax,eax
+    jz .out
+    show32 k_gb_gsi,[m2_params+8]
+    mov eax,[m2_params+12]
+    call hex
+    call nl
+    lea rbx,[m2_grctx_mem]
+    mov rdi,rbx
+    mov rcx,0x200000+0x1000000
+    call m2_zero
+    mov eax,[m2_params+8]
+    shr eax,5
+    mov [rbx+0],rax                     ; Queue.capacity
+    mov qword [rbx+24],32               ; Queue.msgSize
+    lea r12,[m2_grctx_mem+0x4000000]
+    mov rdi,r12
+    mov rcx,GB_SFB_PSIZE+40
+    call m2_zero
+    mov eax,[m2_static_sum+24]
+    mov [r12+0],eax
+    mov eax,[m2_static_sum+40]
+    mov [r12+4],eax
+    mov dword [r12+8],0x20800a9d
+    mov dword [r12+16],GB_SFB_PSIZE
+    lea r13,[r12+40]
+    mov [r13+0],rbx                     ; shadowFaultBufferQueuePhysAddr
+    mov eax,[m2_params+8]
+    mov [r13+8],eax
+    mov edx,[m2_params+12]
+    mov [r13+12],edx
+    add eax,0xfff
+    and eax,0xfffff000
+    add edx,0xfff
+    and edx,0xfffff000
+    add eax,edx
+    shr eax,12                          ; page count
+    cmp eax,3000
+    ja .out
+    mov ecx,eax
+    lea rdx,[m2_grctx_mem+0x200000]
+    lea rdi,[r13+16]
+.pg:
+    mov [rdi],rdx
+    add rdi,8
+    add rdx,4096
+    dec ecx
+    jnz .pg
+    mov rdi,r12
+    mov esi,GB_SFB_PSIZE+40
+    mov edx,76                          ; RPC_CONTROL
+    call m2_rpc_call
+    show32 k_gb_sfb,[gsp_rx_wire+48+12]
+    call nl
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; gb_dump_shadow: queue get/put + first 3 packets
+gb_dump_shadow:
+    push rbx
+    mov rbx,[gpu_bar0]
+    mov eax,[rbx+0x10f810]              ; UFLUSH_L2_FLUSH_DIRTY -> token
+    and eax,0x7fffffff
+    mov edx,eax
+    mov ecx,10000000
+.fl:
+    mov eax,[rbx+0x10f814]
+    test eax,eax
+    js .fln
+    and eax,0x7fffffff
+    cmp eax,edx
+    jae .fld
+.fln:
+    dec ecx
+    jnz .fl
+.fld:
+    lea rbx,[m2_grctx_mem]
+    show32 k_gb_sput,[rbx+64]
+    mov eax,[rbx+128]
+    call hex
+    call nl
+    lea rbx,[m2_grctx_mem+0x200000]
+    xor ecx,ecx
+.d:
+    push rcx
+    mov eax,[rbx+rcx*4]
+    call hex
+    mov al,' '
+    call emit
+    pop rcx
+    inc ecx
+    mov eax,ecx
+    and eax,7
+    jnz .c
+    push rcx
+    call nl
+    pop rcx
+.c:
+    cmp ecx,24
+    jb .d
+    pop rbx
+    ret
+
+; gb_dump_log(rdi=libos log buffer, esi=PTE pages): put qword count + last 96 data qwords
+gb_dump_log:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rdi
+    mov r12,[rdi]                       ; put (qwords)
+    mov r13,rdi                         ; put indexes from buffer start
+    show64 k_gb_logput,r12
+    call nl
+    mov ecx,65
+    xor edx,edx
+.q:
+    cmp rcx,r12
+    ja .done
+    push rcx
+    push rdx
+    mov rax,[r13+rcx*8]
+    call hex
+    mov al,' '
+    call emit
+    pop rdx
+    pop rcx
+    inc rcx
+    inc edx
+    test edx,7
+    jnz .q
+    push rcx
+    push rdx
+    call nl
+    pop rdx
+    pop rcx
+    jmp .q
+.done:
+    call nl
+    pop r13
+    pop r12
+    pop rbx
+    ret
