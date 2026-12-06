@@ -1882,6 +1882,97 @@ emit_one_layer:
     lea rcx,[rax-1]
     test rax,rcx
     jnz .dn_delta_fast
+%ifdef SM120
+%ifndef DCHUNK_MIN_BATCH
+%define DCHUNK_MIN_BATCH 320
+%endif
+    ; Chunked (WY) form: 64-token chunks, parallel prep + serial state pass (see delta_chunk.inc).
+    ; Needs Hk a power of two and the workspace (VW + 65*Hv floats per token) to fit in sgate;
+    ; below ~360 tokens the per-token recurrence is faster (fixed cost of the two passes).
+    cmp qword [batch],DCHUNK_MIN_BATCH
+    jb .dn_seq
+    mov rax,[hkey]
+    lea rcx,[rax-1]
+    test rax,rcx
+    jnz .dn_seq
+    mov rax,[hvalue]
+    imul rax,65
+    add rax,[valuewidth]
+    cmp rax,[ffwidth]
+    ja .dn_seq
+    mov rax,[batch]
+    add rax,63
+    shr rax,6
+    mov r10,rax                     ; NC
+    ARG64_AT 0x00,[sq]
+    ARG64_AT 0x08,[sk]
+    ARG64_AT 0x10,[sv]
+    ARG64_AT 0x18,[sa]
+    ARG64_AT 0x20,[sb]
+    WEIGHT_VA 0x28,[r13+ACOEF]
+    WEIGHT_VA 0x30,[r13+DT]
+    mov rax,[sgate]
+    mov [args+0x38],rax             ; W
+    mov rcx,[valuewidth]
+    imul rcx,CHUNK*4
+    add rax,rcx
+    mov [args+0x40],rax             ; P
+    mov rcx,[hvalue]
+    imul rcx,r10
+    shl rcx,14
+    add rax,rcx
+    mov [args+0x48],rax             ; L
+    ARG32_AT 0x50,[hkey]
+    ARG32_AT 0x54,[hvalue]
+    ARG32_AT 0x58,[valuewidth]      ; v_stride (sv is contiguous)
+    ARG32_AT 0x5c,[batch]
+    ARG32_AT 0x60,[keywidth]
+    ARG32_AT 0x64,[valuewidth]
+    mov eax,[hvalue]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    mov dword [k_block_x],256
+    mov dword [k_regs],168
+    mov dword [k_shmem],84992
+    mov dword [k_smem_cfg],26
+    mov dword [k_prefetch],4096
+    mov edi,k_dchunk_prep
+    mov rsi,r10
+
+    call launch_ex
+    mov r10,[batch]
+    add r10,63
+    shr r10,6
+    ; state pass: args 0x00..0x10 as above (sv now holds U~)
+    mov rax,[args+0x38]
+    mov rcx,[args+0x40]
+    mov rdx,[args+0x48]
+    mov [args+0x18],rax
+    mov [args+0x20],rcx
+    mov [args+0x28],rdx
+    ARG64_AT 0x30,[r14+8]           ; ssm_state
+    ARG64_AT 0x38,[sout]
+    ARG32_AT 0x40,[hkey]
+    ARG32_AT 0x44,[hvalue]
+    ARG32_AT 0x48,[valuewidth]
+    ARG32_AT 0x4c,[batch]
+    ARG32_AT 0x50,[keywidth]
+    ARG32_AT 0x54,[valuewidth]
+    mov [args+0x58],r10d
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov dword [k_block_x],128
+    mov dword [k_regs],200
+    mov dword [k_shmem],97792    ; DCHUNK_STATE_SHMEM (delta_chunk.inc)
+    mov dword [k_smem_cfg],26
+    mov dword [k_prefetch],4096
+    mov edi,k_dchunk_state
+    mov rsi,[valuewidth]
+    shr rsi,4
+    call launch_ex
+    jmp .dn_after_delta
+.dn_seq:
+%endif
 
     ARG64_AT 0x00,[sa]
     ARG64_AT 0x08,[sb]

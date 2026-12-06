@@ -892,6 +892,9 @@ ARGMAX k_argmax_token,1
 %define F32_INV_127 0x3c010204
 %include "kernels_decode.asm"
 %include "kernels_prefill.asm"
+%ifdef SM120
+%include "delta_chunk.inc"
+%endif
 %include "kernels_attention.asm"
 
 ; Read-only phase 07 kernels share the quantization and IMMA parameter layout.

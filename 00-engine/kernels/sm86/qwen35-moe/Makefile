@@ -50,8 +50,11 @@ $(B120)/qmd_v05.inc: $(QMD_HDR) $(BASE)/gen_qmd_v05.py | $(B120)
 	python3 $(BASE)/gen_qmd_v05.py $(QMD_HDR) $@
 $(B120)/main.o: main.asm $(wildcard *.inc) gguf_qwen35.asm $(wildcard host_*.asm) $(B120)/qmd_v05.inc | $(B120)
 	$(ASM) -DSM120 -I$(B120)/ -o $@ $<
+# Chunked DeltaNet prefill kernels (SM120 only, generated).
+$(BUILD)/delta_chunk.inc: gen_delta_chunk.py | $(BUILD)
+	python3 -B gen_delta_chunk.py $@ >/dev/null
 # SM86 kernels assembled with -DSM120: SM120-only kernel variants, then translated.
-$(B120)/kernels86.o: kernels.asm $(BUILD)/decode_quant.inc kernels_dp4a.asm $(BUILD)/q8_imma.inc kernels_decode.asm kernels_prefill.asm kernels_attention.asm kernels_qwen4.asm sass_qwen35_ext.inc $(BASE)/sass_sm86.inc | $(B120)
+$(B120)/kernels86.o: kernels.asm $(BUILD)/decode_quant.inc kernels_dp4a.asm $(BUILD)/q8_imma.inc $(BUILD)/delta_chunk.inc kernels_decode.asm kernels_prefill.asm kernels_attention.asm kernels_qwen4.asm sass_qwen35_ext.inc $(BASE)/sass_sm86.inc | $(B120)
 	$(ASM) -DSM120 -o $@ $<
 $(B120)/kernels_sm120.asm: $(B120)/kernels86.o $(TC)/sm120.py $(TC)/sm120_link.py | $(B120)
 	python3 -B $(TC)/sm120_link.py $< $@ $(B120)/sass_sm120.bin
