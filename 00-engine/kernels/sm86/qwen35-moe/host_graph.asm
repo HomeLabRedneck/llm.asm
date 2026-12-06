@@ -2537,6 +2537,8 @@ emit_one_layer:
 %ifdef SM120
     ; Prefill: SwiGLU and the down projection's Q8 quantization in one kernel. It also
     ; writes the f32 result, so a non-IMMA down projection still reads valid input.
+    cmp byte [use_imma],0           ; imma_q/imma_sc exist only on the IMMA path
+    je .sm120_swiglu_vec
     cmp qword [batch],16
     jb .sm120_swiglu_vec
     test dword [ffwidth],255
