@@ -288,6 +288,12 @@ bm_sys_cur:     resq 1
 bm_sys_end:     resq 1
 bm_vram_va_cur: resq 1
 bm_vram_va_mapped: resq 1
+bm_bar_va_cur:  resq 1
+bm_bar_va_mapped: resq 1
+bm_bar_p0:      resq 1
+bm_bar_bad:     resb 1
+bm_bar_tested:  resb 1
+bm_bar_pad:     resb 6
 q35_env:        resq 32
 ; --- llm.asm Split-Pane TUI & Live nvtop GPU HUD State ---
 vp_x0:          resd 1

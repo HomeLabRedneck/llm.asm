@@ -8,6 +8,7 @@
 ;    the bare-metal gpu_alloc / gpu_dma_copy / gpu_submit_compute / GOP UI ABI.
 ; ============================================================================
 
+%define BM_BAR_VA 0x0000008000000000     ; 512 GiB: above guest RAM, BAR1/BAR3 and M2/M3 VAs
 %define Q35_SUPER_OFF       0x06800000          ; 104 MiB fixed superblock offset in ISO
 %define Q35_ARENA_PAGES     16384               ; 64 MiB CPU arena mapped at VA 0x400000
 %define Q35_SYSPOOL_PAGES   65536               ; 256 MiB (SM120 host: BAR-VRAM allocs land here) identity-mapped coherent sysmem pool
@@ -246,6 +247,10 @@ bm_gpu_alloc:
     push r12
     push r13
     push r14
+%ifdef GPU_TARGET_GB20X
+    test esi,16                         ; Linux: BAR-mapped VRAM (CPU-writable)
+    jnz .alloc_bar
+%endif
     test esi,2
     jnz .alloc_sys
 
@@ -290,6 +295,79 @@ bm_gpu_alloc:
     mov [bm_vram_va_cur],r13
     mov rax,rbx
     jmp .out
+
+%ifdef GPU_TARGET_GB20X
+.alloc_bar:
+    ; VRAM reached by the CPU through BAR1 (physical mode: BAR1 offset == FB PA)
+    ; and by the GPU through the same VA (VIDMEM PTEs). CPU VA == GPU VA.
+    cmp byte [bm_bar_bad],0
+    jne .alloc_sys
+    lea r12,[rdi+4095]
+    and r12,-4096
+    test r12,r12
+    jnz .bsz_ok
+    mov r12d,4096
+.bsz_ok:
+    mov rbx,[bm_bar_va_cur]
+    test rbx,rbx
+    jnz .bar_have
+    mov rbx,BM_BAR_VA
+    mov [bm_bar_va_cur],rbx
+    mov [bm_bar_va_mapped],rbx
+.bar_have:
+    lea r13,[rbx+r12]
+    cmp r13,[bm_bar_va_mapped]
+    jbe .bar_ok
+    mov rax,r13
+    sub rax,[bm_bar_va_mapped]
+    add rax,0x1fffff
+    shr rax,21
+    mov r14,rax                         ; 2 MiB chunks to add
+    shl rax,21
+    mov rcx,[m2_vram_cur]
+    add rcx,rax
+    cmp rcx,[m2_vram_limit]
+    ja .oom
+    mov rax,[m2_vram_cur]
+    mov [bm_bar_p0],rax
+    mov rdi,[bm_bar_va_mapped]
+    mov rsi,[m2_vram_cur]
+    mov rdx,r14
+    xor ecx,ecx                         ; VIDMEM
+    xor r8d,r8d                         ; cached
+    call m2_map_pages_2m
+    test eax,eax
+    jz .oom
+    mov rdi,[bm_bar_va_mapped]
+    mov rsi,[gpu_bar1]
+    add rsi,[m2_vram_cur]
+    mov r8,r14
+    shl r8,9                            ; 4 KiB pages
+    mov r9d,WC_BITS
+    call map_pages
+    shl r14,21
+    add [bm_bar_va_mapped],r14
+    add [m2_vram_cur],r14
+    call m2_tlb_invalidate
+    cmp byte [bm_bar_tested],0
+    jne .bar_ok
+    mov byte [bm_bar_tested],1
+    call bm_bar_selftest
+    cmp byte [bm_bar_bad],0
+    je .bar_ok
+    mov rdi,r12
+    jmp .alloc_sys
+.bar_ok:
+    mov rdi,rbx
+    mov rcx,r12
+    shr rcx,3
+    xor eax,eax
+    rep stosq
+    sfence
+    mov [bm_bar_va_cur],r13
+    mov rax,rbx
+    jmp .out
+%endif
 
 .alloc_sys:
     ; Coherent sysmem pool (CPU_VA == GPU_VA == PA, <40-bit!)
@@ -336,6 +414,70 @@ bm_gpu_alloc:
     pop r12
     pop rbx
     ret
+
+%ifdef GPU_TARGET_GB20X
+; Write through BAR1 at VA rbx, read the same FB address back through PRAMIN.
+bm_bar_selftest:
+    push rbx
+    push r12
+    ; Rebind BAR1 in PHYSICAL mode (kbusBar1InstBlkBind with bBar1PhysicalModeEnabled):
+    ; LOW first (mode bit 9 = 0), the HIGH write triggers the bind, then poll PENDING/OUTSTANDING.
+    mov r8,[gpu_bar0]
+    mov eax,[r8+0xb80f60]
+    show32 k_bar_t0,eax
+    mov r8,[gpu_bar0]
+    mov eax,[r8+0xb80f60]
+    and eax,~0x203
+    mov [r8+0xb80f60],eax
+    mov eax,[r8+0xb80f64]
+    mov [r8+0xb80f64],eax
+    mov ecx,1000000
+.bind_wait:
+    mov eax,[r8+0xb80f60]
+    test eax,3
+    jz .bound
+    pause
+    dec ecx
+    jnz .bind_wait
+.bound:
+    mov rax,0x5a5ac0de12345678
+    mov [rbx],rax
+    sfence
+    mfence
+    mov r8,[gpu_bar0]
+    mov r12d,[r8+0x10fd40]              ; save PRAMIN window
+    mov rax,[bm_bar_p0]
+    shr rax,16
+    mov [r8+0x10fd40],eax
+    mov rcx,[bm_bar_p0]
+    and ecx,0xffff
+    mov eax,[r8+0x700000+rcx]
+    mov edx,[r8+0x700004+rcx]
+    shl rdx,32
+    or rax,rdx
+    mov [r8+0x10fd40],r12d
+    mov rbx,rax
+    show64 k_bar_t1,[bm_bar_p0]
+    show64 k_bar_t2,rbx
+    mov r8,[gpu_bar0]
+    mov eax,[r8+0xb80f60]
+    show32 k_bar_t3,eax
+    call nl
+    mov rax,0x5a5ac0de12345678
+    cmp rbx,rax
+    je .ok
+    mov byte [bm_bar_bad],1
+    say k_bar_bad
+.ok:
+    pop r12
+    pop rbx
+    ret
+k_bar_t0: db `BAR1_BLOCK(before)=`,0
+k_bar_t1: db ` BAR1-VRAM selftest FB=`,0
+k_bar_t2: db ` PRAMIN=`,0
+k_bar_t3: db ` BAR1_BLOCK=`,0
+k_bar_bad: db `BAR1 not identity - BAR-VRAM allocs fall back to sysmem\r\n`,0
+%endif
 
 ; ----------------------------------------------------------------------------
 ; ga102_run_qwen35() -> copies 337 KB qwen35_bm.bin to mapped VA 0x400000,
