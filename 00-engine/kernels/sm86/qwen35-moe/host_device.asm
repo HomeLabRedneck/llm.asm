@@ -327,6 +327,11 @@ launch_ex:
     Q5_PUT rbx,SHARED_MEMORY_SIZE_SHIFTED7,eax
     Q5_PUT rbx,MIN_SM_CONFIG_SHARED_MEM_SIZE,[k_smem_cfg]
     Q5_PUT rbx,TARGET_SM_CONFIG_SHARED_MEM_SIZE,[k_smem_cfg]
+    mov eax,[k_smem_cfg]
+    and eax,0x3f
+    shl eax,17
+    and dword [rbx+36*4],~(0x3f<<17)
+    or [rbx+36*4],eax               ; MAX_SM_CONFIG_SHARED_MEM_SIZE (QMD v05 MW(1174:1169))
     ; cbuf0 driver window (see sm120.py WINDOW) and zero global-memory descriptor
     mov rax,GPU_SHARED_MEM_WINDOW
     mov [rbx+QCBUF_OFF+0x2f0],rax
