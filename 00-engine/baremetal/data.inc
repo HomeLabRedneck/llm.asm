@@ -158,7 +158,11 @@ k_m1_statq_to: db `M1 ERR: GSP status queue timeout `,0
 k_m1_ev_fn: db `GSP EVENT fn=`,0
 k_m1_ev_len: db ` len=`,0
 k_m1_ev_res: db ` res=`,0
+%ifdef GPU_TARGET_GB20X
+k_m1_init_done: db `*** GSP_INIT_DONE RECEIVED FROM REAL RTX 5090 (ZERO LINUX!) *** res=`,0
+%else
 k_m1_init_done: db `*** GSP_INIT_DONE RECEIVED FROM REAL RTX 3090 (ZERO LINUX!) *** res=`,0
+%endif
 k_m1_init_to: db `M1 ERR: timeout waiting for GSP_INIT_DONE `,0
 k_m1_erx: db `M1 ERR: Radix3 build failed\r\n`,0
 k_m1_egrv: db `M1 ERR: GSP reset into RISC-V failed\r\n`,0
@@ -235,7 +239,11 @@ k_bad_read: db 'Premature EOF or oversized file read',13,10,0
 k_radix: db 'R610 .fwimage: 20563 frames, 41 leaf pages, 176128 table bytes, 84226048 image bytes matched',13,10,0
 k_descriptor: db 'EFI descriptor stride=',0
 ; --- M2 status strings ---
+%ifdef GPU_TARGET_GB20X
+k_m2_start: db `M2: Starting Bare-Metal R610 RM + GMMU v3 + SM120 SASS Bring-Up...\r\n`,0
+%else
 k_m2_start: db `M2: Starting Bare-Metal R610 RM + GMMU v2 + SM86 SASS Bring-Up...\r\n`,0
+%endif
 k_m2_si_ok: db `M2 STATIC_INFO OK fb=`,0
 k_m2_icli:  db ` hIntCli=`,0
 k_m2_idev:  db ` hIntDev=`,0
@@ -245,13 +253,33 @@ k_m2_lim:   db ` limit=`,0
 k_m2_mbuf:  db `M2 CE mthdbuf_sz=`,0
 k_m2_boost: db `M2 PERF_BOOST_2X OK\r\n`,0
 k_m2_rmok:  db `M2 RM Hierarchy OK (Client/Dev/Sub/VASpace/ChGrp/CtxShare)\r\n`,0
+%ifdef GPU_TARGET_GB20X
+k_m2_pdok:  db `M2 Blackwell GMMU v3 SET_PAGE_DIRECTORY OK PD0=`,0
+%else
 k_m2_pdok:  db `M2 Ampere GMMU v2 SET_PAGE_DIRECTORY OK PD3=`,0
+%endif
+%ifdef GPU_TARGET_GB20X
+k_m2_chok:  db `M2 Channels OK (0xC56F + 0xCEC0 Compute + 0xCAB5 Copy) tokComp=`,0
+%else
 k_m2_chok:  db `M2 Channels OK (0xC56F + 0xC7C0 Compute + 0xC7B5 Copy) tokComp=`,0
+%endif
 k_m2_tkcp:  db ` tokCopy=`,0
 k_m2_subok: db `M2 Subchannels 1(Compute) & 4(Copy) initialized & sem signaled!\r\n`,0
+%ifdef GPU_TARGET_GB20X
+k_m2_sass:  db `M2 Launching 256-thread SM120 SASS kernel on REAL RTX 5090 (ZERO LINUX)...\r\n`,0
+%else
 k_m2_sass:  db `M2 Launching 256-thread SM86 SASS kernel on REAL RTX 3090 (ZERO LINUX)...\r\n`,0
+%endif
+%ifdef GPU_TARGET_GB20X
+k_m2_semok: db `M2 QMD RELEASE0 semaphore signaled! Running 0xCAB5 DMA VRAM->Sysmem...\r\n`,0
+%else
 k_m2_semok: db `M2 QMD RELEASE0 semaphore signaled! Running 0xC7B5 DMA VRAM->Sysmem...\r\n`,0
+%endif
+%ifdef GPU_TARGET_GB20X
+k_m2_pass:  db `*** M2 PASS: 256/256 SM120 SASS THREADS + GDDR7 DMA VERIFIED (ZERO LINUX!) *** out[0]=`,0
+%else
 k_m2_pass:  db `*** M2 PASS: 256/256 SM86 SASS THREADS + GDDR6X DMA VERIFIED (ZERO LINUX!) *** out[0]=`,0
+%endif
 k_m2_o255:  db ` out[255]=`,0
 k_m2_fail:  db `M2 ERR step=`,0
 k_m2_fn:    db ` fn=`,0
@@ -294,7 +322,11 @@ k_tui_badge:   db `BARE-METAL OS`,0
 k_tui_m35b:    db `MODEL: Qwen3.5-35B-A3B Q4_K_M  |  40L  256-MoE  DeltaNet`,0
 k_tui_m36b:    db `MODEL: Qwen3.6-35B-A3B Q4_K_M  |  40L  256-MoE  DeltaNet`,0
 k_tui_m08b:    db `MODEL: Qwen3.5-0.8B Q8_0  |  24L  Dense  DeltaNet`,0
+%ifdef GPU_TARGET_GB20X
+k_tui_sub:     db `ZERO LINUX * ZERO nvidia.ko * ZERO CUDA * ZERO C * SM120 SASS`,0
+%else
 k_tui_sub:     db `ZERO LINUX * ZERO nvidia.ko * ZERO CUDA * ZERO C * SM86 SASS`,0
+%endif
 k_tui_chat35:  db ` CHAT :: Qwen3.5-35B-A3B `,0
 k_tui_chat36:  db ` CHAT :: Qwen3.6-35B-A3B `,0
 k_tui_chat08:  db ` CHAT :: Qwen3.5-0.8B `,0
@@ -303,9 +335,17 @@ k_chip_th_on:  db ` 64K CTX | THINK:ON  `,0
 k_st_online:   db `GPU ONLINE`,0
 k_st_prefill:  db `PREFILLING`,0
 k_st_decode:   db `INFERRING `,0
+%ifdef GPU_TARGET_GB20X
+k_hud_c1:      db ` GPU 0 :: RTX 5090 GB202 `,0
+%else
 k_hud_c1:      db ` GPU 0 :: RTX 3090 GA102 `,0
+%endif
 k_hud_c2:      db ` GPU COMPUTE UTIL (NVTOP) `,0
+%ifdef GPU_TARGET_GB20X
+k_hud_c3:      db ` GDDR7 MEMORY (32 GB) `,0
+%else
 k_hud_c3:      db ` GDDR6X MEMORY (24 GB) `,0
+%endif
 k_hud_c4:      db ` INFERENCE & CONTEXT `,0
 k_hud_c5:      db ` RING-0 RUNTIME `,0
 k_hud_pcie:    db `PCIe : Gen`,0
@@ -324,7 +364,11 @@ k_ax_50:       db ` 50`,0
 k_ax_0:        db `  0`,0
 k_ax_250:      db `250`,0
 k_ax_125:      db `125`,0
+%ifdef GPU_TARGET_GB20X
+k_hud_gr_idle: db `GR: IDLE     |  0xCEC0 SM120 SASS `,0
+%else
 k_hud_gr_idle: db `GR: IDLE     |  0xC7C0 SM86 SASS  `,0
+%endif
 k_hud_gr_busy: db `GR: ACTIVE   |  QMD TENSOR GRAPH  `,0
 k_hud_vram:    db `VRAM `,0
 k_hud_used:    db `USED : `,0
@@ -347,7 +391,11 @@ k_hud_uptm:    db `UPTM : `,0
 k_hud_64k:     db `| 64K NATIVE`,0
 k_hud_kvarch:  db `KV   : 10L FP16 + 30L DeltaNet`,0
 k_hud_io:      db `I/O  : 1280x800 GOP + COM1/PS2`,0
+%ifdef GPU_TARGET_GB20X
+k_tui_foot_l:  db `llm.asm  |  Zero-Linux Bare-Metal RTX 5090 Inference OS`,0
+%else
 k_tui_foot_l:  db `llm.asm  |  Zero-Linux Bare-Metal RTX 3090 Inference OS`,0
+%endif
 k_tui_foot_r:  db `/clear /think /stats /net /help /reboot /shutdown`,0
 %include "os/os_data.inc"
 align 256, db 0

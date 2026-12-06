@@ -47,8 +47,8 @@
 %define E1000_TIPG_VAL      0x0060200A
 
 ; Descriptor ring geometry (must be power of 2, bytes = cnt*16 multiple of 128)
-%define NET_RX_DESC_CNT     128
-%define NET_RX_DESC_MASK    127
+%define NET_RX_DESC_CNT     2048                ; > tap txqueuelen (1000): QEMU stops reading the tap once the ring fills and is not re-kicked by RDT writes
+%define NET_RX_DESC_MASK    2047
 %define NET_TX_DESC_CNT     32
 %define NET_TX_DESC_MASK    31
 %define NET_PKT_BUF_STRIDE  2048

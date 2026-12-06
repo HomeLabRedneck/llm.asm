@@ -39,13 +39,21 @@ db '</style></head><body>',10
 db '<header>',10
 db '<span class="brand">llm.asm</span>',10
 db '<span class="pill">ZERO-LINUX RING-0</span>',10
+%ifdef GPU_TARGET_GB20X
+db '<span class="sub">Pure x86-64 NASM TCP/IP + SM120 SASS</span>',10
+%else
 db '<span class="sub">Pure x86-64 NASM TCP/IP + SM86 SASS</span>',10
+%endif
 db '<div class="hw" id="hw"><span class="stat">Connecting...</span></div>',10
 db '</header>',10
 db '<main id="log"><div class="msg asst"><div class="role">LLM.ASM :: RING-0 OS</div>',10
 db 'Connected straight to bare-metal x86-64 NASM over Intel e1000 LAN. No Linux kernel, no nvidia.ko, no CUDA, no C.</div></main>',10
 db '<footer><div class="bar">',10
+%ifdef GPU_TARGET_GB20X
+db '<textarea id="in" rows="1" placeholder="Ask bare-metal llm.asm on RTX 5090... (Enter to send)"></textarea>',10
+%else
 db '<textarea id="in" rows="1" placeholder="Ask bare-metal llm.asm on RTX 3090... (Enter to send)"></textarea>',10
+%endif
 db '<select id="mt"><option value="256">256 tok</option><option value="512" selected>512 tok</option><option value="1024">1024 tok</option></select>',10
 db '<button id="clr" title="Reset conversation">Clear</button>',10
 db '<button id="go" class="pri">Send</button>',10

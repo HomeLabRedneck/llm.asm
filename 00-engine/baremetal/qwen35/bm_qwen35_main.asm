@@ -209,12 +209,26 @@ bm_qwen35_entry:
     add rax,rdx
     shl rax,2
     imul rax,[kvwidth]                  ; rax = bytes_per_tok (20-22 KiB on 35B!)
+%ifdef SM120
+    mov rcx,1048576                     ; SM120 engine cap (MAX_SEQ, 1M)
+%else
     mov rcx,65536
+%endif
 .ctx_try:
     mov rdx,rax
     imul rdx,rcx
     cmp rdx,r8
     jbe .ctx_pick
+%ifdef SM120
+    cmp rcx,65536
+    jbe .ctx_halve
+    mov rdx,rcx
+    shr rdx,3
+    sub rcx,rdx                         ; -1/8, 64K aligned
+    and rcx,-65536
+    jmp .ctx_try
+.ctx_halve:
+%endif
     shr rcx,1
     cmp rcx,2048
     jae .ctx_try
@@ -868,9 +882,17 @@ k_tok_tr_close: db '</tool_response>'
 newline:        db 10,0
 k_bm_open:      db 'M3-Engine: Parsing GGUF v3 header in RAM...',10,0
 k_bm_init:      db 'M3-Engine: Building graph geometry & BPE tokenizer...',10,0
+%ifdef SM120
+k_bm_upload:    db 'M3-Engine: Uploading weights -> RTX 5090 GDDR7 via 0xCAB5 DMA...',10,0
+%else
 k_bm_upload:    db 'M3-Engine: Uploading weights -> RTX 3090 GDDR6X via 0xC7B5 DMA...',10,0
+%endif
 k_bm_alloc:     db 'M3-Engine: Packing IMMA Q8 views, DeltaNet/KV states & decode graph...',10,0
+%ifdef SM120
+k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL RTX 5090 (ZERO OS!) ***',10,0
+%else
 k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL RTX 3090 (ZERO LINUX!) ***',10,0
+%endif
 
 section .bss
 bm_env_ptr:     resq 1

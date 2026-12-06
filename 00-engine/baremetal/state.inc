@@ -389,11 +389,11 @@ http_msg_text_buf:  resb 16384
 http_gen_buf:       resb 32768
 http_resp_buf:      resb 65536
 reserve_align 4096
-net_rx_ring:        resb 128 * 16
+net_rx_ring:        resb NET_RX_DESC_CNT * 16
 reserve_align 4096
 net_tx_ring:        resb 32 * 16
 reserve_align 4096
-net_rx_bufs:        resb 128 * 2048
+net_rx_bufs:        resb NET_RX_DESC_CNT * 2048
 reserve_align 4096
 net_tx_bufs:        resb 32 * 2048
 reserve_align 4096
