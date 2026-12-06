@@ -419,7 +419,11 @@ read_ids:
     mov r12,rax
     xor ebx,ebx
 .read:
+%ifdef SM120
+    mov edx,TEXT_CAP*4+1
+%else
     mov edx,65536*4+1
+%endif
     sub rdx,rbx
     lea rsi,[text_ids+rbx]
     mov rdi,r12
@@ -431,7 +435,11 @@ read_ids:
     js bad_vocab
     jz .close
     add rbx,rax
+%ifdef SM120
+    cmp rbx,TEXT_CAP*4
+%else
     cmp rbx,65536*4
+%endif
     ja bad_vocab
     jmp .read
 .close:

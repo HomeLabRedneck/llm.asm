@@ -12,7 +12,7 @@ rng_state:      resq 1
 sample_heap:    resq 262144
 sample_mass:    resq 262144
 sample_ids:     resd 262144
-sample_history: resd 65536
+sample_history: resd MAX_SEQ
 sample_seen:    resd 8192
 section .text
 

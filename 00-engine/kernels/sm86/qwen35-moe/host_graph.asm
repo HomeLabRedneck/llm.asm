@@ -1,4 +1,11 @@
 %define MAX_WIDTH 32768
+%ifdef SM120
+; Positions are exact in f32 RoPE up to 2^24; the attention kernels address one
+; layer of K or V with a 32-bit byte offset, so kv_bytes must stay below 2 GiB too.
+%define MAX_SEQ 1048576
+%else
+%define MAX_SEQ 65536
+%endif
 section .rodata
 recurrent_key: db 'attention.recurrent_layers',0
 one: dd 1.0
@@ -219,7 +226,7 @@ graph_init:
     RANGE hkey,1,32
     RANGE hvalue,1,64
     RANGE rope_dim,2,256
-    RANGE max_seq,1,65536
+    RANGE max_seq,1,MAX_SEQ
     test byte [dim],31
     jnz bad_shape
     test byte [rope_dim],1
@@ -266,6 +273,11 @@ graph_init:
     mov cl,[kv_half]
     shr rax,cl
     mov [kv_bytes],rax
+%ifdef SM120
+    mov rcx,0x80000000
+    cmp rax,rcx
+    ja bad_shape
+%endif
     mov rax,[hkey]
     lea rcx,[rax-1]
     test rax,rcx
