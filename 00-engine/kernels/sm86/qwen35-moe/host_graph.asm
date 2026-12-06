@@ -1883,8 +1883,10 @@ emit_one_layer:
     test rax,rcx
     jnz .dn_delta_fast
 %ifdef SM120
+; Off by default: -DDCHUNK_MIN_BATCH=320 enables it (pp512 +4.5%; see PHASE6.md for the
+; logits trade-off).  Below ~360 tokens it loses to the per-token kernel.
 %ifndef DCHUNK_MIN_BATCH
-%define DCHUNK_MIN_BATCH 320
+%define DCHUNK_MIN_BATCH 0x7fffffff
 %endif
     ; Chunked (WY) form: 64-token chunks, parallel prep + serial state pass (see delta_chunk.inc).
     ; Needs Hk a power of two and the workspace (VW + 65*Hv floats per token) to fit in sgate;
