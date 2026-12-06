@@ -3489,7 +3489,7 @@ section .text
 prepare_imma_weights:
 %ifdef SM120
     cmp qword [experts],0
-    jne .size
+    jne .copy                       ; MoE: upstream separate copy (registers set at .copy)
     mov byte [imma_inplace],1
     xor r12d,r12d
     xor r15d,r15d                   ; largest in-place tensor
@@ -3571,6 +3571,7 @@ prepare_imma_weights:
     call flush_graph
     ret
 %endif
+.copy:
     xor r12d,r12d
     xor r15d,r15d
     mov r13,tensor_index
