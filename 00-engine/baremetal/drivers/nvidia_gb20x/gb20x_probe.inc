@@ -56,6 +56,13 @@ gb20x_probe:
     call nl
 
     mov r14,[r12+8]                     ; BAR0
+    mov [gpu_bar0],r14
+    mov rax,[r12+16]
+    mov [gpu_bar1],rax
+    mov rax,[r12+32]
+    mov [gpu_bar3],rax
+    mov [gpu_ecam],r15
+    mov [gpu_pci_record],r12
     show64 k_gpu_bar0,r14
     show64 k_gpu_bar1,[r12+16]
     call nl
@@ -111,6 +118,12 @@ gb20x_probe:
     show32 k_pmc_en,[r14+0x000200]              ; NV_PMC_ENABLE
     call nl
     say k_gb_done
+    mov eax,[r14+GB_FSP_BOOT_SCRATCH]
+    and eax,0xff
+    cmp eax,0xff
+    jne .skip_boot
+    call gb20x_boot_gsp                 ; milestone 8.2/8.3
+.skip_boot:
     mov eax,1
 .out:
     pop r15

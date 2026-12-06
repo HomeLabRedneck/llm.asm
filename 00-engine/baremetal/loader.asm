@@ -486,6 +486,7 @@ check_model:
 %include "drivers/nvidia_gb20x/gb20x_probe.inc"
 %include "drivers/nvidia_ga10x/ga10x_m1.inc"
 %include "drivers/nvidia_ga10x/ga10x_m2.inc"
+%include "drivers/nvidia_gb20x/gb20x_m1.inc"
 %ifdef QWEN35_ENGINE
 %include "ui/tui_hud.inc"
 %include "os/chat_families.inc"
@@ -510,6 +511,7 @@ manifest:
 %include "build/manifest.inc"
 %include "data.inc"
 %include "build/ga102_blobs.inc"
+%include "build/gb202_blobs.inc"
 align 512, db 0
 data_end:
 absolute data_end
@@ -518,5 +520,6 @@ absolute data_end
 %endmacro
 reserve_align 4096
 %include "state.inc"
+%include "drivers/nvidia_gb20x/gb20x_state.inc"
 reserve_align 4096
 virtual_end:
