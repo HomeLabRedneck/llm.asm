@@ -44,6 +44,9 @@ gpu_probe:
     inc ebx
     jmp .find_gpu
 .no_gpu:
+    call gb20x_probe                ; Phase 8: RTX 5090 (GB202)
+    test eax,eax
+    jnz .done
     say k_no_gpu
     jmp .done
 

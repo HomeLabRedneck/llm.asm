@@ -483,6 +483,7 @@ check_model:
 %include "drivers/nvidia_ga10x/vbios_fwsec.asm"
 %include "drivers/nvidia_ga10x/gmmu_v2.asm"
 %include "drivers/nvidia_ga10x/ga10x_probe.inc"
+%include "drivers/nvidia_gb20x/gb20x_probe.inc"
 %include "drivers/nvidia_ga10x/ga10x_m1.inc"
 %include "drivers/nvidia_ga10x/ga10x_m2.inc"
 %ifdef QWEN35_ENGINE
