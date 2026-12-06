@@ -8,3 +8,5 @@ gb_cot_pkt:     resb 4096
 reserve_align 4096
 gb_crashq:      resb 4096
 gb_resp:        resb 64
+reserve_align 4096
+gb_flushbuf:    resb 4096

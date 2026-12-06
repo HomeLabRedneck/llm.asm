@@ -17,6 +17,8 @@
 ; ============================================================================
 
 %define GB_WPR2_ADDR_HI         0x0088a828
+%define GB_FBHUB0_FLUSH_LO      0x008a1d58
+%define GB_FBHUB0_FLUSH_HI      0x008a1d5c
 %define GB_FSP_EMEMC0           0x008f2ac0
 %define GB_FSP_EMEMD0           0x008f2ac4
 %define GB_FSP_QHEAD0           0x008f2c00
@@ -244,6 +246,19 @@ gb20x_boot_gsp:
     mov ecx,GB_FMC_BUF_SIZE/8
     rep stosq
     gb_copy gb_fmc_buf,gb202_fmc_img,GB_FMC_SIZE
+
+    ; === 2c. Sysmem flush buffer (kmemsysProgramSysmemFlushBuffer_GB10B; GB20x binds it) ===
+    ; Left at 0, GSP-RM init returns NV_ERR_INVALID_STATE (0x40).
+    lea rax,[gb_flushbuf]               ; 4K-aligned, identity-mapped (PA == VA)
+    mov rdx,rax
+    shr rdx,32
+    and edx,0xfffff
+    mov [r14+GB_FBHUB0_FLUSH_HI],edx
+    and eax,0xffffff00
+    mov [r14+GB_FBHUB0_FLUSH_LO],eax
+    show32 k_gb_flush,[r14+GB_FBHUB0_FLUSH_LO]
+    show32 k_gb_flushhi,[r14+GB_FBHUB0_FLUSH_HI]
+    call nl
 
     ; === 3a. COT packet: MCTP header + NVDM header + NVDM_PAYLOAD_COT ===
     lea rdi,[gb_cot_pkt]
@@ -543,6 +558,20 @@ gb20x_boot_gsp:
     show32 k_m1_ev_len,[gsp_rx_wire+16+8]
     show32 k_m1_ev_res,[gsp_rx_wire+16+16]
     call nl
+    lea rsi,[gsp_rx_wire+16+32]         ; first 16 payload dwords after rpc header
+    mov ecx,16
+.ev_dump:
+    push rcx
+    push rsi
+    mov eax,[rsi]
+    call hex
+    mov al,' '
+    call emit
+    pop rsi
+    pop rcx
+    add rsi,4
+    loop .ev_dump
+    call nl
     cmp ebx,RPC_EV_GSP_INIT_DONE
     je .init_done
     jmp .poll_ev
@@ -640,6 +669,8 @@ k_gb_ld_to:    db `GB202: lockdown wait timed out\r\n`,0
 k_gb_fmcerr:   db ` FMC_ERR(0x14DC)=`,0
 k_gb_ld_ok:    db `GB202: GSP RISC-V lockdown RELEASED, no FMC error - GSP-RM running\r\n`,0
 k_gb_83_ok:    db `GB202: milestone 8.3 GSP_INIT_DONE received\r\n`,0
+k_gb_flush:    db `GB202: FBHUB0 sysmem flush LO=`,0
+k_gb_flushhi:  db ` HI=`,0
 k_gb_sg3_0:    db `FSP SG3: `,0
 k_gb_sg3_1:    db ` `,0
 k_gb_sg3_2:    db ` `,0
