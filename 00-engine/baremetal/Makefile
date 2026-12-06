@@ -36,7 +36,7 @@ build/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* tests/*.inc
 	nasm -Wall -Werror $(NASMFLAGS) -f bin $< -o $@
 
 qwen35/build/qwen35_bm.bin: qwen35/bm_qwen35_main.asm qwen35/bm_qwen35.ld $(wildcard ../kernels/$(GPU_ISA)/qwen35-moe/*.asm ../kernels/$(GPU_ISA)/qwen35-moe/*.inc)
-	$(MAKE) -C qwen35 GPU_ISA=$(GPU_ISA)
+	$(MAKE) -C qwen35 GPU_ISA=$(GPU_ISA) SM120=$(SM120)
 
 build/BOOTX64_QWEN35.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* tests/*.inc) $(NET_DEPS) $(OS_DEPS) qwen35/build/qwen35_bm.bin build/manifest.inc build/ga102_blobs.inc build/gb202_blobs.inc $(wildcard drivers/nvidia_gb20x/*)
 	nasm -Wall -Werror $(BAREMETAL_DEFINES) $(NASMFLAGS) -f bin $< -o $@

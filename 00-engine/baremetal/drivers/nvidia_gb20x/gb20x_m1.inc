@@ -603,6 +603,9 @@ gb20x_boot_gsp:
     test eax,eax
     jz .out
     say k_gb_84_ok
+%ifdef QWEN35_ENGINE
+    call ga102_run_qwen35               ; milestone 8.5
+%endif
     jmp .out
 
 .dump_logs:

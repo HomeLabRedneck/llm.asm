@@ -5,6 +5,16 @@ BASE := ../../kernels/$(GPU_ISA)/dense
 HTTP := ../../runtime/http-server
 SHARED := ../../../shared
 BUILD := build
+# SM120=1: link the sm_120 Linux-mode build (QMD v05 host, translated kernels)
+SM120 ?=
+B120 := $(abspath $(QWEN35))/build120
+ifeq ($(SM120),1)
+KOBJ := $(B120)/kernels.o
+MAINFLAGS := -DSM120 -I$(B120)/
+else
+KOBJ := $(BUILD)/kernels.o
+MAINFLAGS :=
+endif
 ASM := nasm -Werror -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
 
 .PHONY: all clean
@@ -32,10 +42,10 @@ $(BUILD)/pretok.o: $(SHARED)/pretok.asm $(SHARED)/unicode.inc | $(BUILD)
 	(cd $(SHARED) && nasm -Werror -f elf64 -o $(CURDIR)/$@ pretok.asm)
 
 $(BUILD)/bm_qwen35_main.o: bm_qwen35_main.asm $(wildcard $(QWEN35)/host_*.asm $(QWEN35)/gguf_*.asm) | $(BUILD)
-	$(ASM) -o $@ $<
+	$(ASM) $(MAINFLAGS) -o $@ $<
 
-$(BUILD)/qwen35_bm.elf: bm_qwen35.ld $(BUILD)/bm_qwen35_main.o $(BUILD)/kernels.o $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
-	ld -static -nostdlib -z noexecstack -T bm_qwen35.ld -o $@ $(BUILD)/bm_qwen35_main.o $(BUILD)/kernels.o $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
+$(BUILD)/qwen35_bm.elf: bm_qwen35.ld $(BUILD)/bm_qwen35_main.o $(KOBJ) $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
+	ld -static -nostdlib -z noexecstack -T bm_qwen35.ld -o $@ $(BUILD)/bm_qwen35_main.o $(KOBJ) $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
 	nm $@ | grep -E " (__bss_end|bm_qwen35_entry)"
 
 $(BUILD)/qwen35_bm.bin: $(BUILD)/qwen35_bm.elf

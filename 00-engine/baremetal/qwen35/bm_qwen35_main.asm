@@ -42,6 +42,10 @@ extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
 extern k_q8_planar
 extern k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
+%ifdef SM120
+extern k_quant_q8_v2,k_swiglu_quant_v2,k_splitk_add,k_gemv_q8_swiglu_planar_1w
+extern k_dchunk_prep,k_dchunk_state
+%endif
 extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
@@ -895,6 +899,16 @@ bm_model_short: resb 24
 
 ; Include the EXACT unmodified battle-tested Qwen3.5/3.6 MoE engine modules!
 %include "gguf_qwen35.asm"
+%ifdef SM120
+section .data
+global g_gpu
+align 8
+g_gpu:
+    times GPU_COMPUTE_CLASS db 0
+    dd BLACKWELL_COMPUTE_B
+    times 60 db 0
+section .text
+%endif
 %include "host_device.asm"
 %include "host_graph.asm"
 %include "host_tokenizer.asm"

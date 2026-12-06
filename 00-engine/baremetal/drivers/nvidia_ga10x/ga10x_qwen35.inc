@@ -9,8 +9,8 @@
 ; ============================================================================
 
 %define Q35_SUPER_OFF       0x06800000          ; 104 MiB fixed superblock offset in ISO
-%define Q35_ARENA_PAGES     8192                ; 32 MiB CPU arena mapped at VA 0x400000
-%define Q35_SYSPOOL_PAGES   16384               ; 64 MiB identity-mapped coherent sysmem pool
+%define Q35_ARENA_PAGES     16384               ; 64 MiB CPU arena mapped at VA 0x400000
+%define Q35_SYSPOOL_PAGES   65536               ; 256 MiB (SM120 host: BAR-VRAM allocs land here) identity-mapped coherent sysmem pool
 %define Q35_READ_CHUNK      (16 * 1024 * 1024)  ; 16 MiB BlockIO streaming chunks
 
 ; ----------------------------------------------------------------------------

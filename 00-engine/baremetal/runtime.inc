@@ -380,7 +380,7 @@ build_tables:
     call map_pages
     mov rdi,0x400000           ; Map 32 MiB Qwen3.5 bare-metal engine arena at fixed 0x400000
     mov rsi,[q35_arena_pa]
-    mov r8d,8192
+    mov r8d,16384              ; 64 MiB (SM120 engine BSS ~37 MiB)
     xor r9d,r9d
 %endif
     jmp map_pages
@@ -421,9 +421,9 @@ frame_alloc:
 %ifdef QWEN35_ENGINE
     cmp rax,0x400000
     jb .q35_ok
-    cmp rax,0x2400000
+    cmp rax,0x4400000
     jae .q35_ok
-    mov rax,0x2400000
+    mov rax,0x4400000
     cmp rax,[alloc_limit]
     jae .q35_skip_desc
     mov [alloc_next],rax
