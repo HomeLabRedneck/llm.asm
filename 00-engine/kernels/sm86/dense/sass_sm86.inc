@@ -249,10 +249,14 @@
     dq (0x0000000003800000 | ((((%1) - ($ + 8)) >> 32) & 0x3ffff) | (%3))
 %endmacro
 
-; S_BAR_SYNC [ctrl] - CTA-wide thread barrier (BAR.SYNC 0x0)
+; S_BAR_SYNC [ctrl] - CTA-wide thread barrier (BAR.SYNC.DEFER_BLOCKING 0x0)
+; Bit 80 (.DEFER_BLOCKING) matches what ptxas emits for every bar.sync on sm_86
+; and sm_120. It does NOT order earlier STS operand reads: a barrier after
+; variable-latency stores must still wait on their read scoreboard (see
+; EMIT_PF_TRANSPOSE_TO_SMEM in qwen35-moe/kernels_prefill.asm).
 %macro S_BAR_SYNC 0-1 CTRL_ALU(6)
     dq 0x0000000000007b1d
-    dq (%1)
+    dq (0x10000 | (%1))
 %endmacro
 
 ; S_S2R Rd, SR_*, ctrl [, pred]  (variable latency -> set write barrier!)

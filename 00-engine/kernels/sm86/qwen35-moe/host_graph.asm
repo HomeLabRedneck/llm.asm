@@ -2693,16 +2693,6 @@ emit_one_layer:
     ARG 5,[expert_scale]
     OP k_moe_router_topk_sm86,1
 .moe_gu:
-%ifdef BM_NO_GROUPED_MOE
-    ; Bare-metal GB20x (RTX 5090): the grouped expert path (bucket + grouped
-    ; HMMA gate-up/down + scatter-add) faults intermittently with Xid 13
-    ; (Out Of Range Address) during long prefills - a garbage global pointer
-    ; (hi word 0x1174) inside the grouped kernels on the SASS translated for
-    ; sm120. Root cause not found yet (ruled out: QMD chaining, IMAD.WIDE
-    ; latency, epilogue pointers, +1 KiB smem, +8 regs). The per-token routed
-    ; path below is fault-free in testing at ~2x prefill cost.
-    jmp .moe_decode_gu
-%endif
     ; Check if Grouped MoE Tensor Core HMMA Prefill applies!
     ; Conditions: batch >= 16, experts <= 256, topk in [1..32],
     ;             EG & EU are Q4_K (12) or IQ4_XS (23), ED is Q5_K (13) or Q4_K (12),

@@ -956,9 +956,6 @@ g_gpu:
     times 60 db 0
 section .text
 %endif
-%ifdef SM120
-%define BM_NO_GROUPED_MOE              ; host_graph.asm: grouped MoE prefill faults on bare-metal GB20x
-%endif
 %include "host_device.asm"
 %include "host_graph.asm"
 %include "host_tokenizer.asm"
