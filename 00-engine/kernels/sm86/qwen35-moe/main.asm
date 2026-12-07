@@ -28,6 +28,7 @@ extern k_gemv_q8_planar
 extern k_shared_gu_q8_dp4a
 extern k_router_rank256,k_router_gemv2048
 extern k_gemv_q8_dp4a,k_norm_quant256
+extern k_qk_norm_rope_inplace,k_kv_quant_k8v4,k_attn_gate_256_q,k_attn_gate_256_stripes_q,k_attn_gate_256_prefill_q
 extern k_qk_norm_rope_kv_half,k_attn_gate_128_half,k_attn_gate_256_half,k_attn_gate_256_prefill_half
 extern k_qk_norm_rope_kv,k_attn_gate_128,k_attn_gate_256
 extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
@@ -93,6 +94,7 @@ ple_path: resq 1
 inspect: resb 1
 device: resd 1
 kv_half: resb 1
+kv_k8v4: resb 1
 use_imma: resb 1
 first_id: resd 1
 token_mode: resb 1

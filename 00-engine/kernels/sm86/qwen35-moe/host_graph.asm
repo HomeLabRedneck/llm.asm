@@ -61,6 +61,7 @@ state_ptrs: resq 64*2
 ssm_bytes: resq 1
 conv_bytes: resq 1
 kv_bytes: resq 1
+kv_bytes_v: resq 1
 temp: resq 1
 ; 20 activation buffers (CHUNK * MAX_WIDTH * 4 each)
 sx: resq 1
@@ -273,6 +274,16 @@ graph_init:
     mov cl,[kv_half]
     shr rax,cl
     mov [kv_bytes],rax
+    mov [kv_bytes_v],rax
+    cmp byte [kv_k8v4],0
+    je .kvb_f
+    mov rax,[nkv]
+    imul rax,[max_seq]
+    imul rcx,rax,144
+    mov [kv_bytes_v],rcx
+    imul rax,rax,260
+    mov [kv_bytes],rax
+.kvb_f:
 %ifdef SM120
     mov rcx,0x80000000
     cmp rax,rcx
@@ -663,7 +674,7 @@ graph_alloc:
     lea r14,[state_ptrs]
 .layer:
     mov rdi,[kv_bytes]
-    mov r15,rdi
+    mov r15,[kv_bytes_v]
     cmp qword [r13+QKV],0
     je .alloc
     mov rdi,[conv_bytes]
@@ -2208,7 +2219,24 @@ emit_one_layer:
     mov eax,k_qk_norm_rope_kv_half
     cmp byte [kv_half],0
     cmovne edi,eax
+    mov eax,k_qk_norm_rope_inplace
+    cmp byte [kv_k8v4],0
+    cmovne edi,eax
     OP_EX edi,rsi,128,40,1024
+    cmp byte [kv_k8v4],0
+    je .fa_kv_stored
+    ; K8V4: quantize this batch's K (RoPEd in place in sk) and V (sv) into the cache
+    ARG64_AT 0x00,[sk]
+    ARG64_AT 0x08,[sv]
+    ARG64_AT 0x10,[r14]             ; k_cache
+    ARG64_AT 0x18,[r14+8]           ; v_cache
+    ARG64_AT 0x20,[state_va]
+    ARG32_AT 0x28,[nkv]
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    OP_EX k_kv_quant_k8v4,[nkv],32,72,1024
+.fa_kv_stored:
 
     ; 4-Warp FlashDecoding (decode) OR 4-Query Shared-KV Prefill (batch >= 16, hdim == 256)
     ARG64_AT 0x00,[sq]
@@ -2241,6 +2269,8 @@ emit_one_layer:
     mov dword [k_smem_cfg],9
     mov dword [k_prefetch],12288
     mov rsi,[nhead]
+    cmp byte [kv_k8v4],0
+    jne .fa_simt
     cmp byte [kv_half],0
     je .fa_simt
     mov eax,[position]
@@ -2262,6 +2292,12 @@ emit_one_layer:
     mov eax,k_attn_gate_256_prefill_half
     cmp byte [kv_half],0
     cmovne edi,eax
+    mov eax,k_attn_gate_256_prefill_q
+    cmp byte [kv_k8v4],0
+    cmovne edi,eax
+    je .fa_simt_go
+    mov dword [k_regs],136          ; _q uses R119..R127; GPUs reserve 2 regs/thread
+.fa_simt_go:
     call launch_ex
     jmp .fa_wo
 
@@ -2272,15 +2308,22 @@ emit_one_layer:
     jb .fa_vector
     cmp qword [hdim],256
     jne .fa_vector
+    cmp byte [kv_k8v4],0
+    jne .fa_stripes
     cmp byte [kv_half],0
     je .fa_vector
+.fa_stripes:
     ; The V projection is already cached. Reuse its CHUNK-row arena for stripes.
     ; For batch=1..4: 4 * 16 * 32 * 1056 = 2.16 MiB <= sv (8 MiB at CHUNK=512).
     ARG64_AT 0x40,[sv]
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],8
-    OP_EX k_attn_gate_256_stripes,[nhead],128,56,1024
+    mov edi,k_attn_gate_256_stripes
+    mov eax,k_attn_gate_256_stripes_q
+    cmp byte [kv_k8v4],0
+    cmovne edi,eax
+    OP_EX edi,[nhead],128,64,1024
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
@@ -2298,6 +2341,9 @@ emit_one_layer:
     mov eax,k_attn_gate_256_half
 .fa_launch_attn:
     cmp byte [kv_half],0
+    cmovne edi,eax
+    mov eax,k_attn_gate_256_q       ; K8V4 implies hdim == 256
+    cmp byte [kv_k8v4],0
     cmovne edi,eax
     mov dword [k_block_x],128
     mov dword [k_regs],64

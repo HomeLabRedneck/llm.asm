@@ -267,8 +267,9 @@ chat_loop:
     mov edi,stats_bytes
     call sys_write_str
     mov rax,[kv_bytes]
+    add rax,[kv_bytes_v]
     imul rax,r12
-    lea r12,[rax*2]
+    mov r12,rax
     mov rdi,[ssm_bytes]
     add rdi,[conv_bytes]
     imul rdi,[nlinear]

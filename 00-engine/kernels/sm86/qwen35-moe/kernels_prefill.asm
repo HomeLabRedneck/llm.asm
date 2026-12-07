@@ -3016,19 +3016,71 @@ KERNEL %1
     S_IADD3_R           R9,  R12, R23, RZ, CTRL_ALU(1)        ; t_end = q_max0 + delta
 
     ; Setup k_ptr (R4:R5), v_ptr (R6:R7), kv_tok_bytes (R10 = nkv * 1024), t (R8 = 0)
+%if %2 == 1
+    S_MOV_R             R125, R10, CTRL_ALU(1)                ; nkv
+    S_IMAD_I            R124, R10, 144, RZ, CTRL_ALU(1)       ; v_tok_bytes (K8V4)
+    S_IMAD_I            R10, R10, 260, RZ, CTRL_ALU(1)        ; k_tok_bytes (K8V4)
+%else
     S_SHL_I             R10, R10, (8 + %2 / 2), CTRL_ALU(1)             ; nkv * 256 * 4
+%endif
     S_MOV_C0            R4, 0x168, CTRL_WAIT(32, 1)           ; k_cache_va (wait Q rd bar 5)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
     S_MOV_C0            R6, 0x170, CTRL_ALU(1)                ; v_cache_va
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
+%if %2 == 1
+    S_MOV_I             R119, 0x4b000000, CTRL_ALU(1)         ; 2^23 (PRMT dequant magic)
+    S_SHF_R_U32_I       R23, R0, 3, CTRL_ALU(1)               ; lane >> 3 (V group)
+    S_IMAD_I            R20, R125, 64, R22, CTRL_ALU(1)       ; nkv*64 + kh
+    S_IMAD_I            R21, R125, 8, R22, CTRL_ALU(5)        ; nkv*8 + kh
+    S_SHL_I             R20, R20, 2, CTRL_ALU(1)              ; ks = nkv*256 + kh*4
+    S_SHL_I             R21, R21, 4, CTRL_ALU(6)              ; nkv*128 + kh*16
+    S_IMAD_I            R21, R23, 2, R21, CTRL_ALU(1)         ; vs = ... + group*2
+    S_IMAD_I            R23, R22, 128, R18, CTRL_ALU(1)       ; vd = kh*128 + lane*4
+    S_IMAD_I            R22, R22, 256, R18, CTRL_ALU(4)       ; kd = kh*256 + lane*4
+    S_IMAD_WIDE_U32_I   R120, R20, 1, R4, CTRL_ALU(1)         ; K scale ptr
+    S_IMAD_WIDE_U32_I   R122, R21, 1, R6, CTRL_ALU(1)         ; V scale ptr
+    S_IMAD_WIDE_U32_I   R4, R22, 1, R4, CTRL_ALU(1)           ; K data ptr
+    S_IMAD_WIDE_U32_I   R6, R23, 1, R6, CTRL_ALU(1)           ; V data ptr
+%else
     S_IMAD_I            R22, R22, 256, R18, CTRL_ALU(6)       ; kh*256 + lane*4
     S_IMAD_WIDE_U32_I   R4, R22, %2, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R22, %2, R6, CTRL_ALU(1)
+%endif
     S_MOV_I             R8, 0, CTRL_ALU(6)                    ; t = 0
     S_NOP               CTRL_WAIT(16, 1)                      ; wait Q0..Q3 load (bar 4)
 
 .apf_lp:
     ; Load K[t] (bar 1) and V[t] (bar 2) ONCE for all 4 queries!
+%if %2 == 1
+    S_LDG_E             R16, R4, 0,     CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R20, R4, 128,   CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R114, R120, 0,  CTRL_WR_RD_WAIT(1, 0, 0, 1)
+    S_LDG_E             R24, R6, 0,     CTRL_WR_RD_WAIT(2, 0, 0, 1)
+    S_LDG_E_U16         R126, R122, 0,  CTRL_WR_RD_WAIT(2, 0, 0, 1)
+    S_LDG_E_U16         R127, R122, 8,  CTRL_WR_RD_WAIT(2, 0, 0, 4)
+    S_IMAD_WIDE_U32_R   R4, R15, R10, R4, CTRL_WAIT(1, 1)     ; K ptrs += k_tok_bytes (wait rd bar 0)
+    S_IMAD_WIDE_U32_R   R120, R15, R10, R120, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R6, R15, R124, R6, CTRL_ALU(1)        ; V ptrs += v_tok_bytes
+    S_IMAD_WIDE_U32_R   R122, R15, R124, R122, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LE, P2, R8, R12, CTRL_ALU(1)      ; P2 = (t <= q_max0) (warp-uniform!)
+    S_PRMT_I            R19, R16, 0x7653, R119, CTRL_WAIT(2, 1)
+    S_PRMT_I            R18, R16, 0x7652, R119, CTRL_ALU(1)
+    S_PRMT_I            R17, R16, 0x7651, R119, CTRL_ALU(1)
+    S_PRMT_I            R16, R16, 0x7650, R119, CTRL_ALU(1)
+    S_PRMT_I            R23, R20, 0x7653, R119, CTRL_ALU(1)
+    S_PRMT_I            R22, R20, 0x7652, R119, CTRL_ALU(1)
+    S_PRMT_I            R21, R20, 0x7651, R119, CTRL_ALU(1)
+    S_PRMT_I            R20, R20, 0x7650, R119, CTRL_ALU(1)
+    S_FMUL_R            R114, R114, R11, CTRL_ALU(1)          ; K scale * softmax scale
+    S_FADD_I            R19, R19, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R18, R18, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R17, R17, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R16, R16, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R23, R23, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R22, R22, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R21, R21, 0xcb000080, CTRL_ALU(1)
+    S_FADD_I            R20, R20, 0xcb000080, CTRL_ALU(4)
+%else
     KV_LOAD4            R16, R4, 0,   CTRL_WR_RD_WAIT(1, 0, 0, 1), %2
     KV_LOAD4            R20, R4, 512, CTRL_WR_RD_WAIT(1, 0, 0, 1), %2
     KV_LOAD4            R24, R6, 0,   CTRL_WR_RD_WAIT(2, 0, 0, 1), %2
@@ -3037,6 +3089,7 @@ KERNEL %1
     S_IMAD_WIDE_U32_R   R4, R15, R10, R4, CTRL_WAIT(1, 1)     ; k_ptr += kv_tok_bytes (wait rd bar 0)
     S_IMAD_WIDE_U32_R   R6, R15, R10, R6, CTRL_ALU(1)         ; v_ptr += kv_tok_bytes
     S_ISETP_U32_R       CMP_LE, P2, R8, R12, CTRL_ALU(1)      ; P2 = (t <= q_max0) (warp-uniform!)
+%endif
 
 %if %2 == 2
     KV_EXPAND4 R16, 2
@@ -3077,10 +3130,15 @@ KERNEL %1
     %endrep
 
     ; Scale s0..s3 *= scale
-    S_FMUL_R            R104, R104, R11, CTRL_ALU(1)
-    S_FMUL_R            R105, R105, R11, CTRL_ALU(1)
-    S_FMUL_R            R106, R106, R11, CTRL_ALU(1)
-    S_FMUL_R            R107, R107, R11, CTRL_ALU(4)
+%if %2 == 1
+  %xdefine _SSC R114
+%else
+  %xdefine _SSC R11
+%endif
+    S_FMUL_R            R104, R104, _SSC, CTRL_ALU(1)
+    S_FMUL_R            R105, R105, _SSC, CTRL_ALU(1)
+    S_FMUL_R            R106, R106, _SSC, CTRL_ALU(1)
+    S_FMUL_R            R107, R107, _SSC, CTRL_ALU(4)
 
     ; Fast-path skip causal mask when t <= q_max0 (warp-uniform, ~99% of iterations!)
     S_BRA               .apf_no_mask, PRED_P2, CTRL_ALU(5)
@@ -3130,6 +3188,38 @@ KERNEL %1
     S_MUFU              MUFU_EX2, R106, R106, CTRL_WR_WAIT(4, 16, 1)
     S_MUFU              MUFU_EX2, R107, R107, CTRL_WR_WAIT(4, 16, 4)
 
+%if %2 == 1
+    ; V nibbles -> f32, times their group scales (R112/R113 are free after m = nm)
+    S_LOP3_I            R112, R24, 0x0f0f0f0f, LOP3_AND, CTRL_WAIT(4, 1)
+    S_SHF_R_U32_I       R113, R24, 4, CTRL_ALU(5)
+    S_LOP3_I            R113, R113, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_PRMT_I            R24, R112, 0x7650, R119, CTRL_ALU(1)
+    S_PRMT_I            R26, R112, 0x7651, R119, CTRL_ALU(1)
+    S_PRMT_I            R28, R112, 0x7652, R119, CTRL_ALU(1)
+    S_PRMT_I            R30, R112, 0x7653, R119, CTRL_ALU(1)
+    S_PRMT_I            R25, R113, 0x7650, R119, CTRL_ALU(1)
+    S_PRMT_I            R27, R113, 0x7651, R119, CTRL_ALU(1)
+    S_PRMT_I            R29, R113, 0x7652, R119, CTRL_ALU(1)
+    S_PRMT_I            R31, R113, 0x7653, R119, CTRL_ALU(1)
+    S_F16_TO_F32_H0     R126, R126, CTRL_ALU(1)
+    S_F16_TO_F32_H0     R127, R127, CTRL_ALU(1)
+    S_FADD_I            R24, R24, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R26, R26, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R28, R28, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R30, R30, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R25, R25, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R27, R27, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R29, R29, 0xcb000008, CTRL_ALU(1)
+    S_FADD_I            R31, R31, 0xcb000008, CTRL_ALU(2)
+    S_FMUL_R            R24, R24, R126, CTRL_ALU(1)
+    S_FMUL_R            R25, R25, R126, CTRL_ALU(1)
+    S_FMUL_R            R26, R26, R126, CTRL_ALU(1)
+    S_FMUL_R            R27, R27, R126, CTRL_ALU(1)
+    S_FMUL_R            R28, R28, R127, CTRL_ALU(1)
+    S_FMUL_R            R29, R29, R127, CTRL_ALU(1)
+    S_FMUL_R            R30, R30, R127, CTRL_ALU(1)
+    S_FMUL_R            R31, R31, R127, CTRL_ALU(1)
+%endif
     ; Wait bar 2 (V[t]) + bar 3 (alpha) + bar 4 (p) = mask 28!
     S_FFMA_R            R100, R100, R108, R104, CTRL_WAIT(28, 1)
     S_FFMA_R            R101, R101, R109, R105, CTRL_ALU(1)
@@ -3170,6 +3260,7 @@ KERNEL %1
 %endmacro
 ATTN_GATE_PREFILL k_attn_gate_256_prefill, 4
 ATTN_GATE_PREFILL k_attn_gate_256_prefill_half, 2
+ATTN_GATE_PREFILL k_attn_gate_256_prefill_q, 1
 
 ; Convert a GGUF Q8_0 matrix to byte and scale planes within each row.
 KERNEL k_q8_planar

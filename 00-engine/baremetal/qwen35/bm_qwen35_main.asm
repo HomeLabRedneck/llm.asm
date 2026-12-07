@@ -36,6 +36,7 @@ extern k_gemv_q8_planar
 extern k_shared_gu_q8_dp4a
 extern k_router_rank256,k_router_gemv2048
 extern k_gemv_q8_dp4a,k_norm_quant256
+extern k_qk_norm_rope_inplace,k_kv_quant_k8v4,k_attn_gate_256_q,k_attn_gate_256_stripes_q,k_attn_gate_256_prefill_q
 extern k_qk_norm_rope_kv_half,k_attn_gate_128_half,k_attn_gate_256_half,k_attn_gate_256_prefill_half
 extern k_qk_norm_rope_kv,k_attn_gate_128,k_attn_gate_256
 extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
@@ -180,6 +181,12 @@ bm_qwen35_entry:
     call graph_init
     call bm_extract_gguf_meta
 
+    ; K8V4 KV cache (INT8 K + INT4 V, 404 B per KV head per token vs 1024 FP16)
+    ; whenever the 256-dim attention kernels apply.
+    cmp qword [hdim],256
+    jne .no_k8v4
+    mov byte [kv_k8v4],1
+.no_k8v4:
     ; Auto-size max_seq (64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
     mov rax,[bm_env_ptr]
     mov rbx,[rax+ENV_VRAM_FREE]
@@ -207,8 +214,15 @@ bm_qwen35_entry:
     sub rax,[nlinear]
     movzx edx,byte [mtp_ready]
     add rax,rdx
+    cmp byte [kv_k8v4],0
+    je .bpt_f16
+    imul rax,[nkv]
+    imul rax,rax,404                    ; K8V4: (256+4) K + (128+16) V bytes per KV head
+    jmp .bpt_done
+.bpt_f16:
     shl rax,2
     imul rax,[kvwidth]                  ; rax = bytes_per_tok (20-22 KiB on 35B!)
+.bpt_done:
 %ifdef SM120
     mov rcx,1048576                     ; SM120 engine cap (MAX_SEQ, 1M)
 %else
@@ -240,6 +254,16 @@ bm_qwen35_entry:
     imul rax,rcx
     shl rax,1                           ; FP16 KV bytes per K or V buffer
     mov [kv_bytes],rax
+    mov [kv_bytes_v],rax
+    cmp byte [kv_k8v4],0
+    je .kvb_done
+    mov rax,[nkv]
+    imul rax,rcx
+    imul rdx,rax,144
+    imul rax,rax,260
+    mov [kv_bytes],rax                  ; K8V4 K buffer
+    mov [kv_bytes_v],rdx                ; K8V4 V buffer
+.kvb_done:
 
     call tokenizer_init
     ; Optional non-fatal lookup of native <tool_response> / </tool_response> special IDs
@@ -292,13 +316,14 @@ bm_qwen35_entry:
     shr rax,20
     mov [rbx+HM_WTS_MB],rax
     mov [bm_wts_mb],rax
-    ; Exact FP16 KV MiB = (nlayer - nlinear + mtp_ready) * 2 * kv_bytes / 1 MiB
+    ; Exact KV MiB = (nlayer - nlinear + mtp_ready) * (kv_bytes + kv_bytes_v) / 1 MiB
     mov rax,[nlayer]
     sub rax,[nlinear]
     movzx edx,byte [mtp_ready]
     add rax,rdx
-    shl rax,1
-    imul rax,[kv_bytes]
+    mov rdx,[kv_bytes]
+    add rdx,[kv_bytes_v]
+    imul rax,rdx
     shr rax,20
     mov [rbx+HM_KV_MB],rax
     mov [bm_kv_mb],rax
@@ -933,6 +958,7 @@ bm_tok_tr_close: resd 1
 first_id:       resd 1
 device:         resd 1
 kv_half:        resb 1
+kv_k8v4:        resb 1
 use_imma:       resb 1
 no_think:       resb 1
 raw_mode:       resb 1
