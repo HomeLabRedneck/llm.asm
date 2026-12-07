@@ -2270,9 +2270,10 @@ emit_one_layer:
     mov dword [k_prefetch],12288
     mov rsi,[nhead]
     cmp byte [kv_k8v4],0
-    jne .fa_simt
+    jne .fa_flash_ok
     cmp byte [kv_half],0
     je .fa_simt
+.fa_flash_ok:
     mov eax,[position]
     or eax,[batch]
     test eax,15
@@ -2285,6 +2286,9 @@ emit_one_layer:
     mov dword [k_regs],224
     mov dword [k_shmem],2048
     mov edi,k_flash256_half
+    mov eax,k_flash256_q
+    cmp byte [kv_k8v4],0
+    cmovne edi,eax
     call launch_ex
     jmp .fa_wo
 .fa_simt:
