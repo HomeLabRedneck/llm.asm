@@ -586,6 +586,8 @@ ga102_run_qwen35:
     mov [rbx+224],rax                   ; ENV_PLE_BASE (0 if no PLE shard)
     mov rax,[q35_ple_size]
     mov [rbx+232],rax                   ; ENV_PLE_SIZE
+    lea rax,[q35_temp_serial]
+    mov [rbx+240],rax                   ; ENV_TEMP_SERIAL
 
     ; Jump into Qwen3.5 bare-metal engine at VA 0x400000!
     mov rdi,rbx
@@ -603,3 +605,74 @@ ga102_run_qwen35:
     pop r12
     pop rbx
     ret
+
+; q35_temp_serial: fresh GSP-RM GPU temperature to COM1 as "[gpu-temp NN C]".
+; Called by the engine between prefill chunks, when /health cannot answer.
+; Preserves every general register.
+q35_temp_serial:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    call tui_query_temp
+    lea rsi,[k_q35_temp_pfx]
+.pfx:
+    lodsb
+    test al,al
+    jz .num
+    call emit_serial_only
+    jmp .pfx
+.num:
+    mov eax,[hud_temp_c]
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    test eax,eax
+    jz .tens
+    add al,'0'
+    call emit_serial_only
+.tens:
+    mov eax,edx
+    xor edx,edx
+    mov ecx,10
+    div ecx
+    add al,'0'
+    call emit_serial_only
+    mov eax,edx
+    add al,'0'
+    call emit_serial_only
+    lea rsi,[k_q35_temp_sfx]
+.sfx:
+    lodsb
+    test al,al
+    jz .out
+    call emit_serial_only
+    jmp .sfx
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+k_q35_temp_pfx: db 13,10,'[gpu-temp ',0
+k_q35_temp_sfx: db ' C]',13,10,0

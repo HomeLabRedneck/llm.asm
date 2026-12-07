@@ -88,6 +88,7 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define ENV_OS_RUN          216
 %define ENV_PLE_BASE        224
 %define ENV_PLE_SIZE        232
+%define ENV_TEMP_SERIAL     240
 
 ; Shared HUD metrics struct offsets (matches ui/tui_hud.inc)
 %define HM_CTX_POS          0
@@ -740,6 +741,15 @@ bm_prefill_ids:
     call forward
     mov rax,[bm_env_ptr]
     call [rax+ENV_NET_POLL_RX]
+    inc dword [bm_temp_ctr]
+    test dword [bm_temp_ctr],7
+    jnz .no_temp
+    mov rax,[bm_env_ptr]
+    mov rax,[rax+ENV_TEMP_SERIAL]
+    test rax,rax
+    jz .no_temp
+    call rax                            ; GPU temp to COM1 for the host watchdog
+.no_temp:
     mov rax,[bm_chunk_sz]
     sub [bm_chunk_rem],rax
     shl rax,2
@@ -949,6 +959,7 @@ bm_env_ptr:     resq 1
 bm_saved_rsp:   resq 1
 bm_chunk_in:    resq 1
 bm_chunk_rem:   resq 1
+bm_temp_ctr:    resd 1
 bm_chunk_sz:    resq 1
 bm_wts_mb:      resq 1
 bm_kv_mb:       resq 1
