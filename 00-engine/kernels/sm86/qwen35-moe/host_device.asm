@@ -246,6 +246,12 @@ launch:
 ; Caller fills args, grid_y, grid_z, k_block_x, k_regs, k_shmem, k_smem_cfg, k_prefetch.
 ; Targets [qmd_pool] unless building persistent decode graph ([build_target_pool]).
 launch_ex:
+%ifdef PROFILE_MTP
+    mov rax,[pending]
+    cmp eax,4096
+    jae bad_shape
+    mov [pm_kid+rax*4],edi
+%endif
 %ifdef PROFILE_QMD
     mov rax,[pending]
     cmp eax,4096
@@ -760,6 +766,9 @@ bake_static_pool:
     push rbx
     push r12
     mov r12,rdi
+%ifdef PROFILE_MTP
+    call pm_bake
+%endif
     mov rax,[pending]
     mov rbx,rax
     dec rbx
@@ -786,6 +795,9 @@ bake_static_pool:
 ; Execute static BAR-mapped pool RDI with QMD count RSI in ONE BAR0 doorbell ring!
 run_static_pool:
     push rbx
+%ifdef PROFILE_MTP
+    push rdi
+%endif
     inc qword [sequence]
     lea rbx,[rsi-1]
     shl rbx,QSLOT_SHIFT
@@ -794,8 +806,302 @@ run_static_pool:
     mov QMD_REL0_PAYLOAD(rbx),rax
     sfence
     call submit_decode_and_wait
+%ifdef PROFILE_MTP
+    pop rdi
+    call pm_collect
+%endif
     pop rbx
     ret
+
+%ifdef PROFILE_MTP
+; ---------------------------------------------------------------------------
+; Static-pool profiler. Every QMD but the last carries a REL0 four-word release
+; (payload, GPU end timestamp) into ctrl+PM_TS. Pools are identified by VA:
+; 0 verify (2048 slots), 1/2 draft0/1 (512), 3..6 restore 0..3 (256).
+; ---------------------------------------------------------------------------
+PM_TS equ 0x40000
+section .bss
+pm_kid: resd 4096                       ; kernel symbol per pending QMD
+pm_k: resd 4096                         ; kernel symbol per slot
+pm_acc: resq 4096                       ; summed ns per slot
+pm_n: resq 8                            ; stamped QMDs per pool
+pm_runs: resq 8
+pm_busy: resq 8
+pm_gap: resq 8
+pm_last_end: resq 1
+pm_rounds: resq 1
+pm_toks: resq 1
+section .data
+pm_bases: dd 0,2048,2560,3072,3328,3584,3840,4096
+pm_s_r: db "PM rounds ",0
+pm_s_t: db " toks ",0
+pm_s_p: db "PP ",0
+pm_s_k: db "PK ",0
+pm_s_sp: db " ",0
+pm_s_nl: db 10,0
+section .text
+; rdi = pool VA -> eax = pool id (0..6) or -1
+pm_id:
+    xor eax,eax
+    cmp rdi,[mtp_verify_pool]
+    je .r
+    inc eax
+    cmp rdi,[mtp_draft_pool0]
+    je .r
+    inc eax
+    cmp rdi,[mtp_draft_pool1]
+    je .r
+    xor ecx,ecx
+.l:
+    cmp rdi,[mtp_rst_pools+rcx*8]
+    je .rst
+    inc ecx
+    cmp ecx,4
+    jb .l
+    mov eax,-1
+.r:
+    ret
+.rst:
+    lea eax,[rcx+3]
+    ret
+
+; r12 = pool VA, QMDs pending in qmd_host. Appends the trailing marker
+; (keeps the completion release) and stamps QMDs 0..pending-2.
+pm_bake:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rdi,r12
+    call pm_id
+    test eax,eax
+    js .out
+    mov r8d,eax
+    mov qword [pm_n+r8*8],0
+    mov qword [pm_runs+r8*8],0           ; rebake: drop this pool's old totals
+    mov qword [pm_busy+r8*8],0
+    mov qword [pm_gap+r8*8],0
+    mov ecx,[pm_bases+r8*4]
+.clr:
+    mov qword [pm_acc+rcx*8],0
+    inc ecx
+    cmp ecx,[pm_bases+r8*4+4]
+    jb .clr
+    mov edi,k_profile_marker
+    mov esi,1
+    call launch
+    mov rbx,[pending]
+    dec rbx                             ; stamped count
+    mov r9d,[pm_bases+r8*4]             ; base slot
+    mov eax,[pm_bases+r8*4+4]
+    sub eax,r9d                         ; capacity
+    cmp rbx,rax
+    ja .out
+    mov [pm_n+r8*8],rbx
+    mov rdx,[ctrl]
+    add rdx,PM_TS
+    mov rax,r9
+    shl rax,4
+    add rdx,rax
+    mov rdi,qmd_host
+    xor ecx,ecx
+.stamp:
+    mov rax,rdx
+    mov [rdi+Q5_RELEASE_SEMAPHORE0_ADDR_LOWER_DW*4],eax
+    shr rax,32
+    Q5_PUT rdi,RELEASE_SEMAPHORE0_ADDR_UPPER,eax
+    and dword [rdi+Q5_REL0_CTRL_DW*4],(~Q5_REL0_MASK) & 0xffffffff
+    or dword [rdi+Q5_REL0_CTRL_DW*4],0x9
+    mov eax,[pm_kid+rcx*4]
+    lea r10,[r9+rcx]
+    mov [pm_k+r10*4],eax
+    mov QMD_REL0_PAYLOAD(rdi),rcx
+    add rdx,16
+    add rdi,1<<QSLOT_SHIFT
+    inc ecx
+    cmp rcx,rbx
+    jb .stamp
+.out:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+; rdi = pool VA, just completed. Accumulates per-slot and per-pool times.
+pm_collect:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    call pm_id
+    test eax,eax
+    js .out
+    mov r8d,eax
+    mov rbx,[pm_n+r8*8]
+    cmp rbx,2
+    jb .out
+    mov r9d,[pm_bases+r8*4]
+    mov rsi,[ctrl]
+    add rsi,PM_TS+8
+    mov rax,r9
+    shl rax,4
+    add rsi,rax                         ; rsi -> ts[0]
+    mov rax,[rsi]
+    mov rdx,[pm_last_end]
+    test rdx,rdx
+    jz .nogap
+    mov r10,rax
+    sub r10,rdx
+    cmp r10,10000000                    ; ignore >10 ms (between requests)
+    jae .nogap
+    add [pm_gap+r8*8],r10
+.nogap:
+    lea rcx,[rbx-1]
+    shl rcx,4
+    mov rdx,[rsi+rcx]                   ; ts[n-1]
+    mov [pm_last_end],rdx
+    sub rdx,rax
+    add [pm_busy+r8*8],rdx
+    inc qword [pm_runs+r8*8]
+    mov ecx,1
+.acc:
+    mov rax,rcx
+    shl rax,4
+    mov rdx,[rsi+rax]
+    sub rdx,[rsi+rax-16]
+    lea r10,[r9+rcx]
+    add [pm_acc+r10*8],rdx
+    inc ecx
+    cmp rcx,rbx
+    jb .acc
+.out:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+; rax = tokens produced this round. Dumps every 300 rounds.
+pm_round:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    add [pm_toks],rax
+    inc qword [pm_rounds]
+    cmp qword [pm_rounds],300
+    jb .out
+    call pm_dump
+.out:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+%macro PM_STR 1
+    lea rdi,[%1]
+    call sys_write_str
+%endmacro
+%macro PM_U64 1
+    mov rdi,%1
+    call sys_print_u64
+%endmacro
+
+pm_dump:
+    push rbx
+    push r12
+    push r13
+    PM_STR pm_s_r
+    PM_U64 [pm_rounds]
+    PM_STR pm_s_t
+    PM_U64 [pm_toks]
+    PM_STR pm_s_nl
+    xor ebx,ebx
+.pool:
+    PM_STR pm_s_p
+    PM_U64 rbx
+    PM_STR pm_s_sp
+    PM_U64 [pm_runs+rbx*8]
+    PM_STR pm_s_sp
+    PM_U64 [pm_busy+rbx*8]
+    PM_STR pm_s_sp
+    PM_U64 [pm_gap+rbx*8]
+    PM_STR pm_s_sp
+    PM_U64 [pm_n+rbx*8]
+    PM_STR pm_s_nl
+    mov r12d,1
+.slot:
+    cmp r12,[pm_n+rbx*8]
+    jae .pool_next
+    mov r13d,[pm_bases+rbx*4]
+    add r13,r12
+    PM_STR pm_s_k
+    PM_U64 rbx
+    PM_STR pm_s_sp
+    PM_U64 r12
+    PM_STR pm_s_sp
+    mov eax,[pm_k+r13*4]
+    sub eax,sass_begin
+    PM_U64 rax
+    PM_STR pm_s_sp
+    PM_U64 [pm_acc+r13*8]
+    PM_STR pm_s_nl
+    mov qword [pm_acc+r13*8],0
+    inc r12
+    jmp .slot
+.pool_next:
+    mov qword [pm_runs+rbx*8],0
+    mov qword [pm_busy+rbx*8],0
+    mov qword [pm_gap+rbx*8],0
+    inc ebx
+    cmp ebx,7
+    jb .pool
+    mov qword [pm_rounds],0
+    mov qword [pm_toks],0
+    mov qword [pm_last_end],0
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
 
 ; Fast pushbuffer submit for persistent decode pool (INV_GLOBAL_DATA + INV_SKED)
 submit_decode_and_wait:

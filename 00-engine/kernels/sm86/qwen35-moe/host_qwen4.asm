@@ -1527,6 +1527,11 @@ build_mtp_draft_graphs:
     push rdx
     mov [target_pool],rax
     mov qword [pending],0
+%ifdef PROFILE_MTP
+    mov edi,k_profile_marker
+    mov esi,1
+    call launch                         ; leading marker = pool start time
+%endif
     mov qword [batch],1
     mov rdi,[token_ids_va]
     call emit_embed
@@ -1619,6 +1624,11 @@ build_mtp_verify_graph:
     mov rax,[mtp_verify_pool]
     mov [target_pool],rax
     mov qword [pending],0
+%ifdef PROFILE_MTP
+    mov edi,k_profile_marker
+    mov esi,1
+    call launch                         ; leading marker = pool start time
+%endif
     mov qword [batch],MTP_K+1
     mov byte [mtp_verify_snap],1
     mov rdi,[token_ids_va]
@@ -1680,6 +1690,11 @@ build_mtp_graphs:
     mov rax,[mtp_rst_pools+rbx*8]
     mov [target_pool],rax
     mov qword [pending],0
+%ifdef PROFILE_MTP
+    mov edi,k_profile_marker
+    mov esi,1
+    call launch                         ; leading marker = pool start time
+%endif
     cmp ebx,MTP_K
     jae .bmg_rst_all
     mov edi,ebx
@@ -1895,6 +1910,10 @@ mtp_decode_step_and_head:
     mov rdi,[mtp_rst_pools+rbx*8]
     mov rsi,[mtp_rst_cnts+rbx*8]
     call run_static_pool
+%ifdef PROFILE_MTP
+    lea rax,[rbx+1]
+    call pm_round
+%endif
 
     ; 7. Advance mtp_pos by 1 + n_acc and populate verified lookahead queue!
     lea rax,[rbx+1]

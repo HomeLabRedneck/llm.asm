@@ -17,6 +17,9 @@ default rel
 
 extern exp_f64
 extern sass_begin,sass_end
+%ifdef PROFILE_MTP
+extern k_profile_marker
+%endif
 
 %macro DECLARE_TYPES 1
 extern %1 %+ _f32,%1 %+ _f16,%1 %+ _q8,%1 %+ _q4k,%1 %+ _q5k,%1 %+ _q6k,%1 %+ _iq4xs,%1 %+ _bf16
