@@ -998,6 +998,10 @@ http_sse_emit_bytes:
 .sse_mn:
     call http_buf_puts
     lea rsi,[k_sse_pre_b]
+    cmp byte [http_sse_rc],0
+    je .sse_pb
+    lea rsi,[k_sse_pre_b_rc]
+.sse_pb:
     call http_buf_puts
     mov rsi,r12
     mov edx,r13d
@@ -1024,7 +1028,138 @@ http_sse_emit_bytes:
 ; Buffers trailing incomplete UTF-8 lead/continuation bytes so every SSE JSON
 ; chunk contains strictly valid UTF-8, then flushes live over TCP!
 ; ----------------------------------------------------------------------------
+; find_think_end(rdi=ptr, esi=len) -> eax = offset of "</think>" or -1
+find_think_end:
+    xor eax,eax
+    mov rdx,'</think>'
+    lea ecx,[esi-8]
+.lp:
+    cmp eax,ecx
+    jg .nf
+    cmp [rdi+rax],rdx
+    je .found
+    inc eax
+    jmp .lp
+.nf:
+    mov eax,-1
+.found:
+    ret
+
+; http_sse_token_cb: route reasoning (before </think>) to delta.reasoning_content
+; and the answer to delta.content, both through the UTF-8 carry in _raw.
+; The tag is matched byte by byte across callbacks (http_tk_m = bytes matched,
+; held back); a failed partial match is released as reasoning.
 http_sse_token_cb:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r13d,esi
+    mov r14,rdx
+    cmp byte [http_in_think],0
+    je .content
+    mov byte [http_sse_rc],1
+    xor ebx,ebx                         ; i
+    xor r15d,r15d                       ; start of the pending reasoning run
+.loop:
+    cmp ebx,r13d
+    jae .tail
+    movzx eax,byte [r12+rbx]
+    movzx ecx,byte [http_tk_m]
+    lea rdx,[k_think_tag]
+    cmp al,[rdx+rcx]
+    jne .mismatch
+    test ecx,ecx
+    jnz .m_inc
+    mov esi,ebx                         ; a tag may start here: send the run before it
+    sub esi,r15d
+    jz .m_inc
+    lea rdi,[r12+r15]
+    mov rdx,r14
+    call http_sse_token_raw
+    test eax,eax
+    jz .out
+.m_inc:
+    movzx ecx,byte [http_tk_m]
+    inc ecx
+    mov [http_tk_m],cl
+    inc ebx
+    mov r15d,ebx                        ; matched bytes are held, not in the run
+    cmp ecx,8
+    jne .loop
+    mov byte [http_tk_m],0              ; full </think>: switch to content
+    mov edx,[http_utf8_len]
+    test edx,edx
+    jz .nocarry
+    mov rdi,r14
+    lea rsi,[http_utf8_carry]
+    call http_sse_emit_bytes
+    mov dword [http_utf8_len],0
+.nocarry:
+    mov byte [http_in_think],0
+    mov byte [http_ct_lead],1
+    add r12,rbx
+    sub r13d,ebx
+    jmp .content
+.mismatch:
+    test ecx,ecx
+    jz .plain
+    mov byte [http_tk_m],0              ; held bytes were not the tag: release them
+    lea rdi,[k_think_tag]
+    mov esi,ecx
+    mov rdx,r14
+    call http_sse_token_raw
+    test eax,eax
+    jz .out
+    mov r15d,ebx
+    jmp .loop                           ; re-check this byte against tag[0]
+.plain:
+    inc ebx
+    jmp .loop
+.tail:
+    mov esi,r13d
+    sub esi,r15d
+    lea rdi,[r12+r15]
+    mov rdx,r14
+    call http_sse_token_raw             ; len 0 only polls the NIC
+    jmp .out
+.content:
+    mov byte [http_sse_rc],0
+    cmp byte [http_ct_lead],0
+    je .emit
+.strip:
+    test r13d,r13d
+    jz .emit
+    mov al,[r12]
+    cmp al,10
+    je .skip
+    cmp al,13
+    je .skip
+    cmp al,32
+    je .skip
+    mov byte [http_ct_lead],0
+    jmp .emit
+.skip:
+    inc r12
+    dec r13d
+    jmp .strip
+.emit:
+    mov rdi,r12
+    mov esi,r13d
+    mov rdx,r14
+    call http_sse_token_raw
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+k_think_tag: db '</think>'
+
+http_sse_token_raw:
     push rbx
     push r12
     push r13
@@ -1168,6 +1303,9 @@ http_send_health:
     mov rbx,rdi                         ; tcb
 
     ; Sample live GA102 die temperature directly from BAR0 if GPU present
+%ifdef GPU_TARGET_GB20X
+    jmp .no_temp                        ; GB202: hud_temp_c comes from the GSP-RM thermal query
+%endif
     mov rcx,[gpu_bar0]
     test rcx,rcx
     jz .no_temp
@@ -1179,7 +1317,12 @@ http_send_health:
     mov [hud_temp_c],eax
 .no_temp:
     ; Compute VRAM total / used MiB safely (handles GPU-less QEMU tests too)
+%ifdef GPU_TARGET_GB20X
+    mov r12,[m2_vram_limit]
+    sub r12,[m2_vram_base]
+%else
     mov r12,[m1_usable_fb]
+%endif
     shr r12,20                          ; total MiB
     xor r13d,r13d                       ; used MiB
     test r12,r12
@@ -1332,6 +1475,72 @@ http_log_chat_done:
     pop rbx
     ret
 
+; http_split_think: http_gen_buf -> reasoning [rc_off,rc_len) + content [ct_off,ct_len)
+http_split_think:
+    mov dword [http_rc_off],0
+    mov dword [http_rc_len],0
+    mov dword [http_ct_off],0
+    mov eax,[http_gen_len]
+    mov [http_ct_len],eax
+    lea rdi,[http_gen_buf]
+    mov esi,[http_gen_len]
+    call find_think_end
+    cmp eax,-1
+    jne .found
+    cmp byte [http_in_think],0
+    je .lead                            ; no thinking: all content
+    mov eax,[http_gen_len]              ; cut off while thinking: all reasoning
+    mov [http_rc_len],eax
+    mov dword [http_ct_len],0
+    jmp .trim_rc
+.found:
+    mov [http_rc_len],eax
+    lea ecx,[eax+8]
+    mov [http_ct_off],ecx
+    mov edx,[http_gen_len]
+    sub edx,ecx
+    mov [http_ct_len],edx
+.trim_rc:
+    mov eax,[http_rc_len]
+.tr:
+    test eax,eax
+    jz .tr_done
+    lea r8,[http_gen_buf]
+    movzx ecx,byte [r8+rax-1]
+    cmp cl,10
+    je .tr_dec
+    cmp cl,13
+    je .tr_dec
+    cmp cl,32
+    jne .tr_done
+.tr_dec:
+    dec eax
+    jmp .tr
+.tr_done:
+    mov [http_rc_len],eax
+.lead:
+    mov eax,[http_ct_off]
+    mov edx,[http_ct_len]
+.ld:
+    test edx,edx
+    jz .ld_done
+    lea r8,[http_gen_buf]
+    movzx ecx,byte [r8+rax]
+    cmp cl,10
+    je .ld_inc
+    cmp cl,13
+    je .ld_inc
+    cmp cl,32
+    jne .ld_done
+.ld_inc:
+    inc eax
+    dec edx
+    jmp .ld
+.ld_done:
+    mov [http_ct_off],eax
+    mov [http_ct_len],edx
+    ret
+
 ; ----------------------------------------------------------------------------
 ; http_handle_chat(rdi=tcb, rsi=body_ptr, edx=body_len)
 ; Executes real bare-metal Qwen3.5 inference for POST /v1/chat/completions!
@@ -1374,6 +1583,16 @@ http_handle_chat:
     mov byte [net_in_infer],1
     mov dword [http_utf8_len],0
     mov dword [http_gen_len],0
+    mov byte [http_in_think],0
+%ifdef QWEN35_ENGINE
+    cmp byte [agent_no_think],0         ; prompt opens <think> when thinking is on
+    jne .think_set
+    mov byte [http_in_think],1
+.think_set:
+%endif
+    mov byte [http_ct_lead],1
+    mov byte [http_sse_rc],0
+    mov byte [http_tk_m],0
 
     ; Prepare http_gen_req struct
     lea r12,[http_gen_req]
@@ -1467,9 +1686,24 @@ http_handle_chat:
     call http_buf_puts
     lea rsi,[k_cmpl_0b]
     call http_buf_puts
+    push rdi
+    call http_split_think
+    pop rdi
     lea rsi,[http_gen_buf]
-    mov edx,[http_gen_len]
+    mov eax,[http_ct_off]
+    add rsi,rax
+    mov edx,[http_ct_len]
     call json_escape_append
+    cmp dword [http_rc_len],0
+    je .no_rc
+    lea rsi,[k_cmpl_rc]
+    call http_buf_puts
+    lea rsi,[http_gen_buf]
+    mov eax,[http_rc_off]
+    add rsi,rax
+    mov edx,[http_rc_len]
+    call json_escape_append
+.no_rc:
     lea rsi,[k_cmpl_1]
     call http_buf_puts
     lea rsi,[k_fin_stop]

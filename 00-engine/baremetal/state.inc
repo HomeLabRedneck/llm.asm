@@ -364,6 +364,14 @@ http_msg_text_cur:  resq 1
 http_req_stream:    resb 1
 resb 3
 http_utf8_len:      resd 1
+http_in_think:      resb 1              ; generation is inside <think> (reasoning)
+http_ct_lead:       resb 1              ; strip leading whitespace of content
+http_sse_rc:        resb 1              ; SSE chunk field: 0 content, 1 reasoning_content
+http_tk_m:          resb 1              ; bytes of </think> matched so far (SSE)
+http_rc_off:        resd 1
+http_rc_len:        resd 1
+http_ct_off:        resd 1
+http_ct_len:        resd 1
 http_gen_len:       resd 1
 resd 1
 http_gen_req:       resq 8

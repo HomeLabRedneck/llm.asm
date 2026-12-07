@@ -909,6 +909,9 @@ tui_push_gpu_sample:
     mov rbx,[gpu_bar0]
     test rbx,rbx
     jz .no_t
+%ifdef GPU_TARGET_GB20X
+    jmp .no_t                           ; GB202: no GA102 TSENSOR; tui_query_temp asks GSP-RM
+%endif
     mov eax,[rbx+NV_THERM_TSENSOR]
     test eax,0x20000000
     jz .no_t

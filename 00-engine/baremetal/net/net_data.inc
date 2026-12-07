@@ -120,6 +120,7 @@ k_hlth_end:      db `}`,0
 k_sse_pre_a:     db `data: {"id":"chatcmpl-asm","object":"chat.completion.chunk","model":"`,0
 k_sse_pre_b:     db `","choices":[{"index":0,"delta":{"content":"`,0
 k_sse_post:      db `"},"finish_reason":null}]}\n\n`,0
+k_sse_pre_b_rc:  db `","choices":[{"index":0,"delta":{"reasoning_content":"`,0
 
 k_sse_done_a:    db `data: {"id":"chatcmpl-asm","object":"chat.completion.chunk","model":"`,0
 k_sse_done_stop_b: db `","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`,0
@@ -129,6 +130,7 @@ k_sse_done_len_b:  db `","choices":[{"index":0,"delta":{},"finish_reason":"lengt
 k_cmpl_0a:       db `{"id":"chatcmpl-asm","object":"chat.completion","created":1735689600,"model":"`,0
 k_cmpl_0b:       db `","choices":[{"index":0,"message":{"role":"assistant","content":"`,0
 k_cmpl_1:        db `"},"finish_reason":"`,0
+k_cmpl_rc:       db `","reasoning_content":"`,0
 k_fin_stop:      db `stop`,0
 k_fin_length:    db `length`,0
 k_cmpl_2:        db `"}],"usage":{"prompt_tokens":`,0
