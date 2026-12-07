@@ -282,7 +282,7 @@ launch_ex:
     ret
 .stop_ok:
 %endif
-%ifdef SM120_TRACE
+%if %isdef(SM120_TRACE) || %isdef(BM_KTRACE)
     ; Debug: every QMD releases its launch serial to ctrl+TRACE_SLOT.
     mov rax,rsi
     sub rax,[program]
@@ -551,6 +551,58 @@ trace_wait:
     pop rbx
     ret
 %define GPU_WAIT trace_wait
+%elifdef BM_KTRACE
+%define GPU_WAIT bm_ktrace_wait
+section .rodata
+bk_msg: db 10,'KTRACE hang: last serial ',0
+bk_msg2: db ' off ',0
+bk_msg3: db ' next_off ',0
+bk_msg4: db ' emitted ',0
+bk_nl: db 10,0
+section .bss
+trace_serial: resq 1
+trace_off: resd 65536
+section .text
+; gpu_wait_u64 (15 s timeout on bare metal) that reports the last QMD that completed.
+bm_ktrace_wait:
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13,rsi
+    call gpu_wait_u64
+    test eax,eax
+    jnz .ok
+    lea rdi,[bk_msg]
+    call sys_write_str
+    mov rax,[ctrl]
+    mov rbx,[rax+TRACE_SLOT]
+    mov rdi,rbx
+    call sys_print_u64
+    lea rdi,[bk_msg2]
+    call sys_write_str
+    mov eax,ebx
+    and eax,0xffff
+    mov edi,[trace_off+rax*4]
+    call sys_print_u64
+    lea rdi,[bk_msg3]
+    call sys_write_str
+    lea eax,[rbx+1]
+    and eax,0xffff
+    mov edi,[trace_off+rax*4]
+    call sys_print_u64
+    lea rdi,[bk_msg4]
+    call sys_write_str
+    mov rdi,[trace_serial]
+    call sys_print_u64
+    lea rdi,[bk_nl]
+    call sys_write_str
+    xor eax,eax
+.ok:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 %else
 %define GPU_WAIT gpu_wait_u64
 %endif

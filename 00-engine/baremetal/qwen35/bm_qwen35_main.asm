@@ -499,24 +499,49 @@ bm_llm_encode:
     jz .zero
     test rcx,rcx
     jz .zero
-    ; Clamp input byte length to min(len, max_ids, 65536) because BPE emits <= 1 tok/byte!
+    ; Clamp input byte length to max_ids because BPE emits <= 1 tok/byte
     cmp rsi,rcx
     jbe .c1
     mov rsi,rcx
 .c1:
-    mov rax,65536
-    cmp rsi,rax
-    jbe .c2
-    mov rsi,rax
-.c2:
-    mov rbp,rdx                         ; save out_ids start
-    ; encode_text(rsi=text, rdx=len, rdi=out_ids) -> rdi=out_end
-    mov rax,rdi                         ; text
-    mov rdi,rdx                         ; out_ids
-    mov rdx,rsi                         ; len
-    mov rsi,rax                         ; text
+    mov rbp,rdx                         ; out_ids start
+    mov r12,rdi                         ; text cursor
+    mov r13,rsi                         ; bytes left
+    mov r14,rdx                         ; out cursor
+.chunk:                                 ; encode_text takes <= TEXT_CAP (256 KiB) per call
+    test r13,r13
+    jz .enc_done
+    mov r15,r13
+    cmp r15,262144
+    jbe .enc
+    mov r15,262144
+.cut:                                   ; end the piece before a space/newline (BPE word start)
+    cmp byte [r12+r15],32
+    je .enc
+    cmp byte [r12+r15],10
+    je .enc
+    dec r15
+    jnz .cut
+    mov r15,262144
+.enc:
+    mov rsi,r12
+    mov rdx,r15
+    mov rdi,r14
+    push r12                            ; encode_text uses r12-r14
+    push r13
+    push r15
+    push rbp
     call encode_text
-    mov rax,rdi
+    pop rbp
+    pop r15
+    pop r13
+    pop r12
+    mov r14,rdi
+    add r12,r15
+    sub r13,r15
+    jmp .chunk
+.enc_done:
+    mov rax,r14
     sub rax,rbp
     shr rax,2
     jmp .out

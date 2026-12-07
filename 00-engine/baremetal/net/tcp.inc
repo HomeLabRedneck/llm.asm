@@ -8,9 +8,9 @@
 ; ============================================================================
 
 %define TCP_LISTEN_PORT     8080
-%define TCP_MAX_CONNS       32
+%define TCP_MAX_CONNS       8
 %define TCP_TCB_SIZE        64
-%define TCP_RX_BUF_CAP      24576       ; 24 KiB per connection (fits multi-turn JSON)
+%define TCP_RX_BUF_CAP      1310720     ; 1.25 MiB per connection (long-context prompts)
 %define TCP_TX_BUF_CAP      16384       ; 16 KiB sliding TX retransmit window
 %define TCP_MSS             1400        ; safe max payload per TX segment
 
@@ -194,6 +194,10 @@ tcp_tcb_wnd:
     jns .ok
     xor eax,eax
 .ok:
+    cmp eax,65535                       ; 16-bit window field, no window scaling
+    jbe .ret
+    mov eax,65535
+.ret:
     ret
 
 ; ----------------------------------------------------------------------------

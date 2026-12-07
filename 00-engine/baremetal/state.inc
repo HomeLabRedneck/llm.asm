@@ -393,7 +393,7 @@ net_udp_tx_buf:     resb 2048
 net_icmp_buf:       resb 2048
 net_tcp_seg_buf:    resb 2048
 http_msgs:          resb 64 * 24
-http_msg_text_buf:  resb 16384
+http_msg_text_buf:  resb 1310720
 http_gen_buf:       resb 32768
 http_resp_buf:      resb 65536
 reserve_align 4096
@@ -405,7 +405,7 @@ net_rx_bufs:        resb NET_RX_DESC_CNT * 2048
 reserve_align 4096
 net_tx_bufs:        resb 32 * 2048
 reserve_align 4096
-net_tcp_rx_bufs:    resb 32 * 24576
+net_tcp_rx_bufs:    resb 8 * 1310720
 reserve_align 4096
 net_tcp_tx_bufs:    resb 32 * 16384
 %ifdef QWEN35_ENGINE
@@ -491,7 +491,7 @@ app_code_pool:      resb 16 * 32768
 reserve_align 4096
 app_data_pool:      resb 16 * 32768
 reserve_align 4096
-agent_tok_ids:      resd 16384
+agent_tok_ids:      resd 393216
 reserve_align 4096
 agent_tc_buf:       resb 32768
 reserve_align 4096

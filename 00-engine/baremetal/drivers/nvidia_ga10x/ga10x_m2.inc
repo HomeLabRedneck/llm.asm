@@ -537,6 +537,22 @@ m2_wait_u64:
     mov rcx,45000000000
     cmp rax,rcx
     jb .spin
+%ifdef QWEN35_ENGINE
+    push rdi                            ; report the stuck semaphore, drain GSP events (RC/Xid)
+    push rsi
+    push rbx
+    mov rbx,rdi
+    show64 k_wt_sem,rbx
+    show64 k_wt_cur,[rbx]
+    mov rax,[rsp+8]
+    show64 k_wt_want,rax
+    mov rcx,[gpu_bar0]
+    show32 k_wt_gr,[rcx+0x400700]
+    call tui_query_temp
+    pop rbx
+    pop rsi
+    pop rdi
+%endif
     xor eax,eax
     pop r15
     ret
@@ -545,6 +561,10 @@ m2_wait_u64:
     mov eax,1
     pop r15
     ret
+k_wt_sem:  db ` WAIT TIMEOUT sem=`,0
+k_wt_cur:  db ` cur=`,0
+k_wt_want: db ` want=`,0
+k_wt_gr:   db ` PGRAPH=`,0
 
 ; ----------------------------------------------------------------------------
 ; m2_dma_copy(rdi=dst_va, rsi=src_va, rdx=size_bytes) -> eax=1 ok
