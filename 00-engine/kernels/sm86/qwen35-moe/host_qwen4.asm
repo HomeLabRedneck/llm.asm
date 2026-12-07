@@ -845,7 +845,7 @@ emit_hc_read:
     mov rdx,[s_hc_lo]
     xor ecx,ecx
     xor r8d,r8d
-    xor r9d,r9d
+    mov r9d,1                       ; long K, few rows: 4 warps per row
     call emit_fast_gemv
 
     ; 3. Optional s_hc_inj = sR_norm @ inj_t.T  ([batch, 8192] -> [batch, 4])
@@ -856,7 +856,7 @@ emit_hc_read:
     mov rdx,[s_hc_inj]
     xor ecx,ecx
     xor r8d,r8d
-    xor r9d,r9d
+    mov r9d,1                       ; long K, few rows: 4 warps per row
     call emit_fast_gemv
 .no_inj:
 

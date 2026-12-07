@@ -1856,14 +1856,14 @@ emit_one_layer:
     mov rdx,[sa]
     xor ecx,ecx
     xor r8d,r8d
-    xor r9d,r9d
+    mov r9d,1                       ; long K, few rows: 4 warps per row
     call emit_fast_gemv
     mov rdi,[r13+BETA]
     mov rsi,[sx_norm]
     mov rdx,[sb]
     xor ecx,ecx
     xor r8d,r8d
-    xor r9d,r9d
+    mov r9d,1                       ; long K, few rows: 4 warps per row
     call emit_fast_gemv
 
 .dn_conv:
