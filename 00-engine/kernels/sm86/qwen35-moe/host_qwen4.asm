@@ -1509,8 +1509,9 @@ build_mtp_draft_graphs:
     push r13
     push r14
     push qword [batch]
-    cmp qword [mtp_pos],512
-    setae byte [mtp_draft_long]
+    mov rax,[mtp_pos]
+    call mtp_geo_key
+    mov [mtp_draft_long],al
 
     ; Helper inline: bake draft0 (R_in = s_mtp_R_last) then draft1 (R_in = sR)
     xor ebx,ebx
@@ -1612,8 +1613,9 @@ build_mtp_draft_graphs:
 build_mtp_verify_graph:
     push rbx
     push qword [batch]
-    cmp qword [position],512
-    setae byte [mtp_verify_long]
+    mov rax,[position]
+    call mtp_geo_key
+    mov [mtp_verify_long],al
     mov rax,[mtp_verify_pool]
     mov [target_pool],rax
     mov qword [pending],0
@@ -1718,9 +1720,9 @@ mtp_run_static_draft:
     push qword [batch]
     mov ebx,edx
     mov r12,rsi
-    ; Rebake draft pools once if kv_pos crosses 512
-    cmp r12,512
-    setae al
+    ; Rebake draft pools when kv_pos changes attention geometry (512, 4K, 16K)
+    mov rax,r12
+    call mtp_geo_key
     cmp al,[mtp_draft_long]
     je .msd_ready
     push rdi
@@ -1837,9 +1839,9 @@ mtp_decode_step_and_head:
     call qwen4_ple_stage
 
     ; 4. Trunk verify batch = K + 1 (= 4) via pre-baked mtp_verify_pool (ONE doorbell ring!)
-    ; Rebake verify pool once if position crosses 512 (activates 8-way split-K stripes!)
-    cmp qword [position],512
-    setae al
+    ; Rebake verify pool when position changes attention geometry (512, 4K, 16K)
+    mov rax,[position]
+    call mtp_geo_key
     cmp al,[mtp_verify_long]
     je .mtp_ver_ready
     call build_mtp_verify_graph

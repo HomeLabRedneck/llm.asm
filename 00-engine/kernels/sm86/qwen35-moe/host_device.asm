@@ -702,8 +702,7 @@ run_decode_pool:
     push rbx
     push r12
     mov r12d,edi
-    cmp qword [position],1024
-    setae al
+    call dec_geometry
     cmp al,[dec_long]
     je .geometry_ready
     call build_decode_graph

@@ -582,6 +582,99 @@ KERNEL k_flash256_q
     %endrep
     FINISH
 
+; k_attn_merge_stripes{2,4}: k_attn_merge_stripes for P = 32*%2 partial slots.
+; Lane l owns slots l + 32*j (j < %2); grid = (nhead, B), block = 256 (one output each).
+%macro ATTN_MERGE_STRIPES_K 2
+KERNEL %1
+    S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R R3, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_MOV_C0 R4, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0 R5, 0x1a4, CTRL_ALU(1)
+    S_MOV_C0 R6, 0x178, CTRL_ALU(1)
+    S_MOV_C0 R7, 0x17c, CTRL_ALU(1)
+    S_MOV_C0 R8, 0x180, CTRL_ALU(1)
+    S_MOV_C0 R9, 0x184, CTRL_ALU(1)
+    S_MOV_C0 R14, 0x190, CTRL_ALU(6)
+    S_LOP3_I R2, R0, 31, LOP3_AND, CTRL_WAIT(1, 1)
+    S_IMAD_R R1, R3, R14, R1, CTRL_WAIT(6, 6)
+    S_IMAD_WIDE_U32_I R4, R1, (33792*%2), R4, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R10, R2, 1056, R4, CTRL_ALU(6)
+    %assign _j 0
+    %rep %2
+        S_LDG_E_64 (32+2*_j), R10, (_j*33792+1024), CTRL_WR(0, 1)
+        %assign _j _j+1
+    %endrep
+    S_IMAD_I R12, R1, 512, R0, CTRL_ALU(1)
+    S_IMAD_I R13, R1, 256, R0, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R6, R12, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R8, R13, 4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R4, R0, 4, R4, CTRL_ALU(6)
+    S_LDG_E R24, R6, 1024, CTRL_WR(1, 1)
+    S_MOV_R R18, R32, CTRL_WAIT(1, 6)
+    %assign _j 1
+    %rep (%2-1)
+        S_FMAX_R R18, R18, (32+2*_j), CTRL_ALU(6)
+        %assign _j _j+1
+    %endrep
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY R19, R18, _d, CTRL_WR(2, 4)
+        S_FMAX_R R18, R18, R19, CTRL_WAIT(4, 6)
+        %assign _d (_d >> 1)
+    %endrep
+    S_MOV_I R19, F32_ZERO, CTRL_ALU(1)
+    %assign _j 0
+    %rep %2
+        S_FSUB_R (40+_j), (32+2*_j), R18, CTRL_ALU(6)
+        S_FMUL_I (40+_j), (40+_j), F32_LOG2E, CTRL_ALU(6)
+        S_MUFU MUFU_EX2, (40+_j), (40+_j), CTRL_WR(2, 4)
+        S_FFMA_R R19, (33+2*_j), (40+_j), R19, CTRL_WAIT(4, 6)
+        %assign _j _j+1
+    %endrep
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY R20, R19, _d, CTRL_WR(2, 4)
+        S_FADD_R R19, R19, R20, CTRL_WAIT(4, 6)
+        %assign _d (_d >> 1)
+    %endrep
+    S_MUFU MUFU_RCP, R19, R19, CTRL_WR(2, 4)
+    S_NOP CTRL_WAIT(4, 6)
+    %assign _j 0
+    %rep %2
+        S_FMUL_R (40+_j), (40+_j), R19, CTRL_ALU(6)
+        %assign _j _j+1
+    %endrep
+    S_FMUL_I R24, R24, F32_NEG_LOG2E, CTRL_WAIT(2, 6)
+    S_MUFU MUFU_EX2, R24, R24, CTRL_WR(2, 4)
+    S_FADD_I R24, R24, F32_ONE, CTRL_WAIT(4, 6)
+    S_MUFU MUFU_RCP, R24, R24, CTRL_WR(2, 4)
+    S_MOV_R R25, R24, CTRL_WAIT(4, 4)
+    S_MOV_I R26, 0, CTRL_ALU(1)
+    S_MOV_I R27, 0, CTRL_ALU(1)
+    %assign _part 0
+    %rep (8*%2)
+        %assign _j 0
+        %rep 4
+            S_LDG_E (28+_j), R4, ((_part+_j)*1056), CTRL_WR(_j, 1)
+            %assign _j _j+1
+        %endrep
+        %assign _j 0
+        %rep 4
+            S_SHFL_IDX R20, (40+((_part+_j)>>5)), ((_part+_j)&31), CTRL_WR(4, 4)
+            S_FFMA_R (26+(_j & 1)), (28+_j), R20, (26+(_j & 1)), CTRL_WAIT(16 | (1<<_j), 4)
+            %assign _j _j+1
+        %endrep
+        %assign _part _part+4
+    %endrep
+    S_FADD_R R26, R26, R27, CTRL_ALU(6)
+    S_FMUL_R R26, R26, R25, CTRL_ALU(6)
+    S_STG_E R8, 0, R26, CTRL_ALU(4)
+    FINISH
+%endmacro
+ATTN_MERGE_STRIPES_K k_attn_merge_stripes2, 2
+ATTN_MERGE_STRIPES_K k_attn_merge_stripes4, 4
+
 KERNEL k_attn_merge_stripes
     S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)

@@ -3205,7 +3205,7 @@ KERNEL %1
     ; kv_tok_bytes = nkv * hdim * 4, kv_step_bytes = 4 * kv_tok_bytes
 %if %3 == 1
     ; K8V4: K token record nkv*260 B, V token record nkv*144 B (separate steps)
-    S_MOV_R             R56, R10, CTRL_ALU(1)           ; nkv
+    S_MOV_R             R57, R10, CTRL_ALU(1)           ; nkv
     S_IMAD_I            R61, R10, 144, RZ, CTRL_ALU(1)  ; v_tok_bytes
     S_IMAD_I            R10, R10, 260, RZ, CTRL_ALU(6)  ; k_tok_bytes
     S_SHL_I             R14, R10, 2, CTRL_ALU(1)
@@ -3220,10 +3220,11 @@ KERNEL %1
     ; t = warp (0..3); if t > max_t, warp skips directly to SMEM publish!
 %if %4
     S_NOP CTRL_WAIT(32, 6)
+    S_MOV_C0 R56, 0x1a8, CTRL_ALU(6)                    ; P = 4 * stripes
     S_IMAD_I R8, R48, 4, R1, CTRL_ALU(8)
-    S_SHL_I R14, R10, 5, CTRL_ALU(4)
+    S_IMAD_R R14, R10, R56, RZ, CTRL_ALU(4)             ; k step = P tokens
 %if %3 == 1
-    S_SHL_I R60, R61, 5, CTRL_ALU(4)
+    S_IMAD_R R60, R61, R56, RZ, CTRL_ALU(4)             ; v step = P tokens
 %endif
 %else
     S_MOV_R             R8, R1, CTRL_ALU(4)
@@ -3241,8 +3242,8 @@ KERNEL %1
     S_MOV_I             R49, 0x4b000000, CTRL_ALU(1)    ; 2^23 (PRMT dequant magic)
     S_SHL_I             R19, R0, 2, CTRL_ALU(1)         ; lane*4
     S_SHF_R_U32_I       R17, R0, 3, CTRL_ALU(1)         ; lane >> 3
-    S_IMAD_I            R20, R56, 64, R18, CTRL_ALU(1)  ; nkv*64 + kh
-    S_IMAD_I            R21, R56, 8, R18, CTRL_ALU(4)   ; nkv*8 + kh
+    S_IMAD_I            R20, R57, 64, R18, CTRL_ALU(1)  ; nkv*64 + kh
+    S_IMAD_I            R21, R57, 8, R18, CTRL_ALU(4)   ; nkv*8 + kh
     S_IMAD_I            R16, R18, 256, R19, CTRL_ALU(1) ; kd = kh*256 + lane*4
     S_IMAD_I            R19, R18, 128, R19, CTRL_ALU(1) ; vd = kh*128 + lane*4
     S_SHL_I             R20, R20, 2, CTRL_ALU(1)        ; ks = nkv*256 + kh*4
@@ -3270,7 +3271,11 @@ KERNEL %1
     S_IMAD_WIDE_U32_R   R50, R15, R14, R50, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R6, R15, R60, R6, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R52, R15, R60, R52, CTRL_ALU(1)
-    S_IADD3_I           R8, R8, (4+28*%4), RZ, CTRL_ALU(4)
+%if %4
+    S_IADD3_R           R8, R8, R56, RZ, CTRL_ALU(4)
+%else
+    S_IADD3_I           R8, R8, 4, RZ, CTRL_ALU(4)
+%endif
     S_ISETP_U32_R       CMP_LE, P1, R8, R9, CTRL_ALU(1)
     ; K bytes -> f32 (q + 128 in a 2^23 mantissa, then subtract 2^23 + 128)
     S_PRMT_I            R19, R16, 0x7653, R49, CTRL_WAIT(2, 1)
@@ -3309,7 +3314,11 @@ KERNEL %1
 %endif
     S_IMAD_WIDE_U32_R   R4, R15, R14, R4, CTRL_WAIT(1, 1)
     S_IMAD_WIDE_U32_R   R6, R15, R14, R6, CTRL_ALU(1)
-    S_IADD3_I           R8, R8, (4+28*%4), RZ, CTRL_ALU(4)
+%if %4
+    S_IADD3_R           R8, R8, R56, RZ, CTRL_ALU(4)
+%else
+    S_IADD3_I           R8, R8, 4, RZ, CTRL_ALU(4)
+%endif
     S_ISETP_U32_R       CMP_LE, P1, R8, R9, CTRL_ALU(1)
 %endif
 
@@ -3417,12 +3426,12 @@ KERNEL %1
 
 %%merge:
 %if %4
-    ; Each of 32 warps publishes its online numerator and normalizer.
+    ; Each of P warps publishes its online numerator and normalizer.
     ; Support batch >= 1 via bh = b * nhead + q_h (R3 = b, R2 = q_h).
     S_MOV_C0 R14, 0x190, CTRL_ALU(6)
     S_IMAD_R R2, R3, R14, R2, CTRL_ALU(6)
     S_IMAD_I R8, R48, 4, R1, CTRL_ALU(6)
-    S_IMAD_I R8, R2, 32, R8, CTRL_ALU(6)
+    S_IMAD_R R8, R2, R56, R8, CTRL_ALU(6)               ; slot = bh*P + z*4 + warp
     S_MOV_C0 R4, 0x1a0, CTRL_ALU(1)
     S_MOV_C0 R5, 0x1a4, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I R4, R8, 1056, R4, CTRL_ALU(6)

@@ -2318,11 +2318,21 @@ emit_one_layer:
     je .fa_vector
 .fa_stripes:
     ; The V projection is already cached. Reuse its CHUNK-row arena for stripes.
-    ; For batch=1..4: 4 * 16 * 32 * 1056 = 2.16 MiB <= sv (8 MiB at CHUNK=512).
+    ; Arena = B * nhead * P * 1056 B, P = 4 * stripes; B*P <= 256 keeps it <= 4.3 MiB.
     ARG64_AT 0x40,[sv]
+    call attn_stripes_for_pos           ; eax = stripes (8/16/32) for [position]
+    cmp qword [batch],2
+    jbe .fa_s_ok
+    cmp eax,16
+    jbe .fa_s_ok
+    mov eax,16                          ; B = 3..4: at most 64 partial slots
+.fa_s_ok:
+    mov [grid_z],eax
+    shl eax,2
+    mov [args+0x48],eax                 ; c0[0x1a8] = P
+    push rax
     mov eax,[batch]
     mov [grid_y],eax
-    mov dword [grid_z],8
     mov edi,k_attn_gate_256_stripes
     mov eax,k_attn_gate_256_stripes_q
     cmp byte [kv_k8v4],0
@@ -2331,6 +2341,16 @@ emit_one_layer:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
+    pop rax
+    cmp eax,32
+    je .fa_m32
+    mov edi,k_attn_merge_stripes2
+    mov edx,k_attn_merge_stripes4
+    cmp eax,128
+    cmove edi,edx
+    OP_EX edi,[nhead],256,48,1024
+    jmp .fa_wo
+.fa_m32:
     OP_EX k_attn_merge_stripes,[nhead],256,40,1024
     jmp .fa_wo
 .fa_vector:
@@ -3258,10 +3278,46 @@ emit_argmax_from:
     OP_EX k_argmax_fast_p2,1,128,32,1024
     ret
 
+; attn_stripes_for_pos: eax = decode-attention stripes for [position]
+; (8 below 4K tokens, 16 below 16K, else 32). Clobbers nothing else.
+attn_stripes_for_pos:
+    mov eax,8
+    cmp qword [position],4096
+    jb .asp_done
+    mov eax,16
+    cmp qword [position],16384
+    jb .asp_done
+    mov eax,32
+.asp_done:
+    ret
+
+;; mtp_geo_key: rax = kv position -> eax = MTP graph geometry key
+; (0 below 512 tokens, else the stripe count for that position).
+mtp_geo_key:
+    push qword [position]
+    mov [position],rax
+    xor eax,eax
+    cmp qword [position],512
+    jb .mgk_done
+    call attn_stripes_for_pos
+.mgk_done:
+    pop qword [position]
+    ret
+
+; dec_geometry: al = decode graph geometry key for [position]
+; (0 below 1024 tokens, else the stripe count). Clobbers eax only.
+dec_geometry:
+    xor eax,eax
+    cmp qword [position],1024
+    jb .dg_done
+    call attn_stripes_for_pos
+.dg_done:
+    ret
+
 ; Build a reusable single-submit graph for the current attention geometry.
 build_decode_graph:
-    cmp qword [position],1024
-    setae byte [dec_long]
+    call dec_geometry
+    mov [dec_long],al
     mov rax,[dec_pool]
     mov [target_pool],rax
     mov qword [pending],0

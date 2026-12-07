@@ -48,7 +48,7 @@ extern k_quant_q8_v2,k_swiglu_quant_v2,k_splitk_add,k_gemv_q8_swiglu_planar_1w
 extern k_dchunk_prep,k_dchunk_state
 %endif
 extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
-extern k_attn_gate_256_stripes,k_attn_merge_stripes
+extern k_attn_gate_256_stripes,k_attn_merge_stripes,k_attn_merge_stripes2,k_attn_merge_stripes4
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
 extern k_delta_gates_precompute,k_delta128_prefill,k_attn_gate_256_prefill
@@ -184,9 +184,11 @@ bm_qwen35_entry:
 
     ; K8V4 KV cache (INT8 K + INT4 V, 404 B per KV head per token vs 1024 FP16)
     ; whenever the 256-dim attention kernels apply.
+%ifndef BM_FP16_KV
     cmp qword [hdim],256
     jne .no_k8v4
     mov byte [kv_k8v4],1
+%endif
 .no_k8v4:
     ; Auto-size max_seq (64K -> 32K -> 16K -> 8K -> 4K -> 2K) to exact free VRAM!
     mov rax,[bm_env_ptr]
