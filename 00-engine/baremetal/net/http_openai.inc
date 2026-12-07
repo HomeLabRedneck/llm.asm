@@ -1304,7 +1304,8 @@ http_send_health:
 
     ; Sample live GA102 die temperature directly from BAR0 if GPU present
 %ifdef GPU_TARGET_GB20X
-    jmp .no_temp                        ; GB202: hud_temp_c comes from the GSP-RM thermal query
+    call tui_query_temp                 ; GB202: fresh GSP-RM thermal reading (same path as nvidia-smi)
+    jmp .no_temp
 %endif
     mov rcx,[gpu_bar0]
     test rcx,rcx
