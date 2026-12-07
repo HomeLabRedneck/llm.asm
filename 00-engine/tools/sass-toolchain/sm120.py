@@ -128,6 +128,7 @@ def translate(data, entries=(0,)):
         pending = wait_next
     if pending:
         raise ValueError("image ends with a translated LDC and no consumer slot")
+    fix_untracked_reads(out, orig, new_entries)
     fix_latency(out, orig)
     return b"".join(w.to_bytes(16, "little") for w in out), new_entries, pc_map
 
@@ -144,6 +145,100 @@ def _regs(ins, keys):
     n = 4 if any(t in ins.form.name for t in WIDE) else 1
     return {r + k for f in keys if f in ins.values and ins.values[f] != 255
             and "{%s}" % f in ins.form.template for r in [ins.values[f]] for k in range(n)}
+
+
+REG_MASK = (1 << 256) - 1
+SCAN_LIMIT = 400                # instructions followed per memory op
+
+
+def untracked_read_hazards(out, orig, lo, hi):
+    """Memory ops in out[lo:hi] that set no read scoreboard but whose source
+    registers a later non-memory instruction overwrites before anything proves
+    the op has read them. Yields (op index, [overwriting indices]).
+
+    An LSU op reads its registers when it leaves the MIO queue, not at issue. On
+    GB20x that can be after a following BAR.SYNC and the instructions behind it
+    (the grouped-MoE transpose Xid 13). Proof of the read: a wait on the op's own
+    write scoreboard, or on a scoreboard of a LATER memory op (the queue is in
+    order). A later memory op writing the register is ordered by the same queue."""
+    from hazards import operands
+    eff = {i: operands(orig[i]) for i in range(lo, hi) if orig[i] is not None}
+
+    def succ(j):
+        ins = orig[j]
+        if ins is None:
+            return [j + 1] if j + 1 < hi else []
+        name, s = ins.form.name, []
+        if name == "BRA" and ins.guard != 15:
+            t = ins.branch_target() // 16
+            if lo <= t < hi:
+                s.append(t)
+        if (name not in ("BRA", "EXIT") or ins.guard != 7) and j + 1 < hi:
+            s.append(j + 1)
+        return s
+
+    for i in range(lo, hi):
+        e = eff.get(i)
+        if e is None or e.pipe != "LSU" or Control.decode(out[i]).rd != 7:
+            continue
+        reads = e.reads & REG_MASK
+        if not reads:
+            continue
+        own = Control.decode(out[i]).wr
+        clashes, best = set(), {}
+        stack = [(n, 0, frozenset({own} - {6, 7})) for n in succ(i)]
+        while stack:
+            j, steps, bars = stack.pop()
+            if steps > SCAN_LIMIT or best.get(j, SCAN_LIMIT + 1) <= steps:
+                continue
+            best[j] = steps
+            c = Control.decode(out[j])
+            if any(c.wait >> b & 1 for b in bars):
+                continue
+            f = eff.get(j)
+            if f is not None and f.pipe != "LSU" and f.writes & reads:
+                clashes.add(j)
+                continue
+            if f is not None and f.pipe == "LSU":
+                bars = bars | ({c.wr, c.rd} - {6, 7})
+            stack += [(n, steps + 1, bars) for n in succ(j)]
+        if clashes:
+            yield i, sorted(clashes)
+
+
+def fix_untracked_reads(out, orig, entries):
+    """Give each hazardous memory op a read scoreboard and make every overwriting
+    instruction wait on it (what ptxas does). Extra waits are always safe; the
+    scoreboard is the least-used one in the kernel that no XU/SFU op or LDC uses,
+    else the LDC scoreboard."""
+    from hazards import operands
+    bounds = sorted(e // 16 for e in entries) + [len(out)]
+    fixed = 0
+    for lo, hi in zip(bounds, bounds[1:]):
+        hits = list(untracked_read_hazards(out, orig, lo, hi))
+        if not hits:
+            continue
+        use, banned = [0] * 6, {LDC_SB}
+        for j in range(lo, hi):
+            c = Control.decode(out[j])
+            for b in {c.wr, c.rd} - {6, 7}:
+                use[b] += 1
+                if orig[j] is not None and operands(orig[j]).pipe in ("XU", "SFU"):
+                    banned.add(b)
+        for i, clashes in hits:
+            c = Control.decode(out[i])
+            free = [b for b in range(6) if b not in banned and b != c.wr]
+            if not free and c.wr != LDC_SB:
+                free = [LDC_SB]         # every LDC consumer waits on it at once: only extra waiting
+            if not free:
+                raise ValueError(f"{16 * i:#x}: no scoreboard free for an untracked memory read")
+            b = min(free, key=lambda x: use[x])
+            out[i] = with_control(out[i], Control(c.stall, c.yield_hint, c.wr, b, c.wait, c.reuse))
+            for j in clashes:
+                k = Control.decode(out[j])
+                out[j] = with_control(out[j], Control(k.stall, k.yield_hint, k.wr, k.rd, k.wait | 1 << b, k.reuse))
+            fixed += 1
+    return fixed
 
 
 def fix_latency(out, orig):
