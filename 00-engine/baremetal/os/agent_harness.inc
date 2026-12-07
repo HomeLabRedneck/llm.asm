@@ -1602,10 +1602,20 @@ ag_stream_feed:
     jnz .tag_cont
     cmp bl,[r14]                        ; first char '<'
     je .tag_push
-    ; Fast emit single normal byte
-    mov [ag_one_ch],bl
-    lea rdi,[ag_one_ch]
+    ; Emit the run of normal bytes up to the next tag start in one call
+    lea rdi,[r12-1]
     mov esi,1
+    mov cl,[r14]
+.run:
+    test r13d,r13d
+    jz .run_emit
+    cmp [r12],cl
+    je .run_emit
+    inc r12
+    dec r13d
+    inc esi
+    jmp .run
+.run_emit:
     mov rdx,[ag_out_ctx]
     call [ag_out_cb]
     test eax,eax
