@@ -2963,10 +2963,27 @@ emit_one_layer:
     mov [grid_y],eax
     mov eax,[batch]
     mov [grid_z],eax
+    ; v2 (x in SMEM, 16 rows/CTA) needs K == 2048 and N % 16 == 0
+    cmp qword [dim],2048
+    jne .moe_iq4_v1
+    test qword [ffwidth],15
+    jnz .moe_iq4_v1
+    mov dword [k_block_x],128
+    mov dword [k_regs],128
+    mov dword [k_shmem],0x2200
+    mov dword [k_smem_cfg],17
+    mov dword [k_prefetch],4096
+    mov edi,k_moe_gate_up_swiglu_iq4xs_v2
+    mov rsi,[ffwidth]
+    shr rsi,4
+    call launch_ex
+    jmp .moe_iq4_done
+.moe_iq4_v1:
     mov rsi,[ffwidth]
     add rsi,3
     shr rsi,2
     OP_EX k_moe_gate_up_swiglu_iq4xs,rsi,128,64,1024
+.moe_iq4_done:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1

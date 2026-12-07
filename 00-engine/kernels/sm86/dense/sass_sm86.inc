@@ -343,6 +343,11 @@
 
 ; S_SHF_R_U32_I Rd, Ra, shift_imm, ctrl [, pred]  (Rd = uint32(Ra) >> shift_imm)
 ; Verified: SHF.R.U32.HI R11, RZ, 0x5, R18 => lo=0x00000005ff0b7819, hi=0x000fc60000011612
+; S_SHF_R_U32_HI_R d, Rshift, Rsrc, ctrl: d = Rsrc >> (Rshift & 31)
+%macro S_SHF_R_U32_HI_R 4-5 PRED_PT
+    dq (0x0219 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (255 << 24) | (((%2) & 255) << 32))
+    dq (0x0000000000011600 | ((%3) & 255) | (%4))
+%endmacro
 %macro S_SHF_R_U32_I 4-5 PRED_PT
     dq (0x0819 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (255 << 24) | (((%3) & 31) << 32))
     dq (0x0000000000011600 | ((%2) & 255) | (%4))

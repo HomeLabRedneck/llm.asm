@@ -814,6 +814,205 @@ KERNEL k_moe_gate_up_swiglu_iq4xs
     FINISH
 
 ; ============================================================================
+; 8b. k_moe_gate_up_swiglu_iq4xs_v2  (K == 2048, N % 16 == 0)
+;    x[tok] staged in SMEM once per CTA; 4 warps x 4 rows = 16 rows per CTA.
+;    Per row, lane l owns sub-block ib = l >> 2, qs bytes 16*ib + 4*(l & 3) .. +3
+;    (8 weights: 4 low nibbles -> elems 4q..4q+3, 4 high -> 16+4q..16+4q+3).
+;    All 8 super-block headers (LDG.64) and qs words (LDG.32) of gate and up
+;    are issued before any math: one memory round trip per row.
+;    grid = (N / 16, topk, batch), block = 128, regs = 128, shmem = 0x2200
+;    SMEM: [0, 64) kvalues_iq4nl f32 LUT, [64, 64 + 8192) x[tok] f32.
+;    Same c0 ABI as k_moe_gate_up_swiglu_iq4xs.
+; ============================================================================
+KERNEL k_moe_gate_up_swiglu_iq4xs_v2
+    S_S2R               R0,  SR_TID_X,   CTRL_WR(0, 1)
+    S_S2R               R1,  SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R2,  SR_CTAID_Y, CTRL_WR(2, 1)  ; rank
+    S_S2R               R3,  SR_CTAID_Z, CTRL_WR(3, 1)  ; tok
+    S_MOV_C0            R4,  0x160, CTRL_ALU(1)         ; w_gate_va
+    S_MOV_C0            R5,  0x164, CTRL_ALU(1)
+    S_MOV_C0            R6,  0x168, CTRL_ALU(1)         ; w_up_va
+    S_MOV_C0            R7,  0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8,  0x170, CTRL_ALU(1)         ; x_va
+    S_MOV_C0            R9,  0x174, CTRL_ALU(1)
+    S_MOV_C0            R40, 0x178, CTRL_ALU(1)         ; y_va
+    S_MOV_C0            R41, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R42, 0x180, CTRL_ALU(1)         ; ids_va
+    S_MOV_C0            R43, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R44, 0x188, CTRL_ALU(1)         ; N
+    S_MOV_C0            R45, 0x18c, CTRL_ALU(1)         ; K (2048)
+    S_MOV_C0            R46, 0x190, CTRL_ALU(1)         ; row_stride
+    S_MOV_C0            R47, 0x194, CTRL_ALU(4)         ; topk
+
+    ; expert id = ids[tok * topk + rank]   (bar 2)
+    S_IMAD_R            R13, R3, R47, R2, CTRL_WAIT(12, 6) ; wait S2R bars 2+3
+    S_IMAD_WIDE_U32_I   R42, R13, 4, R42, CTRL_ALU(6)
+    S_LDG_E             R14, R42, 0, CTRL_WR(2, 1)
+
+    ; Stage x[tok] (2048 f32): thread t copies bytes t*16 + {0,2048,4096,6144}
+    S_IMAD_R            R15, R3, R45, RZ, CTRL_WAIT(1, 6) ; wait tid (bar 0)
+    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R0, 16, R8, CTRL_ALU(6)
+    S_LDG_E_128         R16, R8, 0,    CTRL_WR(1, 1)
+    S_LDG_E_128         R20, R8, 2048, CTRL_WR(1, 1)
+    S_LDG_E_128         R24, R8, 4096, CTRL_WR(1, 1)
+    S_LDG_E_128         R28, R8, 6144, CTRL_WR(1, 1)
+    S_IMAD_I            R11, R0, 16, RZ, CTRL_ALU(6)
+    S_IADD3_I           R11, R11, 64, RZ, CTRL_ALU(6)   ; smem dst = 64 + t*16
+    S_STS_128           R11, 0,    R16, CTRL_RD_WAIT(5, 2, 2) ; wait x loads (bar 1)
+    S_STS_128           R11, 2048, R20, CTRL_RD(5, 2)
+    S_STS_128           R11, 4096, R24, CTRL_RD(5, 2)
+    S_STS_128           R11, 6144, R28, CTRL_RD(5, 2)
+
+    ; kvalues LUT -> SMEM[0..63]; ends with BAR.SYNC (also covers the x stores)
+    EMIT_INIT_IQ4NL_SMEM
+
+    ; warp, lane and per-lane constants
+    S_SHF_R_U32_I       R12, R0, 5, CTRL_ALU(1)         ; warp
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(6) ; lane
+    S_LOP3_I            R49, R0, 0x1c, LOP3_AND, CTRL_ALU(1) ; sh4 = 4*ib
+    S_SHF_R_U32_I       R50, R0, 1, CTRL_ALU(6)
+    S_LOP3_I            R50, R50, 0xe, LOP3_AND, CTRL_ALU(1) ; sh2 = 2*ib
+    S_IMAD_I            R51, R0, 4, RZ, CTRL_ALU(6)
+    S_IADD3_I           R51, R51, 8, RZ, CTRL_ALU(1)    ; qoff = 8 + 4*lane
+    S_LOP3_I            R52, R0, 3, LOP3_AND, CTRL_ALU(6)
+    S_IMAD_I            R53, R49, 32, RZ, CTRL_ALU(6)   ; 128*ib
+    S_IMAD_I            R53, R52, 16, R53, CTRL_ALU(6)  ; + 16*q
+    S_IADD3_I           R53, R53, 64, RZ, CTRL_ALU(1)   ; xoff
+    S_ISETP_U32_I       CMP_EQ, P2, R0, 0, CTRL_ALU(1)  ; lane 0 stores
+
+    ; first row = cta_x*16 + warp*4 ; eidN = eid * N
+    S_SHL_I             R62, R1, 4, CTRL_ALU(6)
+    S_IMAD_I            R62, R12, 4, R62, CTRL_ALU(1)
+    S_IMAD_R            R48, R14, R44, RZ, CTRL_WAIT(4, 6) ; wait eid (bar 2)
+    S_IMAD_R            R13, R13, R44, RZ, CTRL_ALU(1)  ; slot * N
+    S_MOV_I             R15, 0, CTRL_ALU(4)             ; r = 0
+
+.v2_row:
+    ; row pointers: base + (eidN + row) * row_stride (+ qoff for the qs words)
+    S_IADD3_R           R52, R48, R62, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R54, R52, R46, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R56, R52, R46, R6, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R58, R51, 1, R54, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R60, R51, 1, R56, CTRL_ALU(6)
+%assign _s 0
+%rep 8
+    S_LDG_E_64          (64 + 2*_s), R54, _s*136, CTRL_WR(1, 1)
+    S_LDG_E             (80 + _s),   R58, _s*136, CTRL_WR(1, 1)
+    S_LDG_E_64          (88 + 2*_s), R56, _s*136, CTRL_WR(1, 1)
+    S_LDG_E             (104 + _s),  R60, _s*136, CTRL_WR(1, 1)
+%assign _s _s+1
+%endrep
+    S_MOV_I             R28, F32_ZERO, CTRL_ALU(1)
+    S_MOV_I             R29, F32_ZERO, CTRL_ALU(4)
+
+%assign _s 0
+%rep 8
+    ; x: lo = elems 4q..4q+3 (R16..19), hi = 16+4q.. (R20..23)   (bar 3)
+    S_LDS_128           R16, R53, _s*1024,      CTRL_WR(3, 1)
+    S_LDS_128           R20, R53, _s*1024 + 64, CTRL_WR(3, 1)
+  %assign _m 0
+  %rep 2
+    %if _m == 0
+      %define _HD (64 + 2*_s)
+      %define _QS (80 + _s)
+      %define _AC 28
+    %else
+      %define _HD (88 + 2*_s)
+      %define _QS (104 + _s)
+      %define _AC 29
+    %endif
+    %if _s == 0 && _m == 0
+    S_F16_TO_F32_H0     R24, _HD, CTRL_WAIT(2, 1)       ; d (wait row loads, bar 1)
+    %else
+    S_F16_TO_F32_H0     R24, _HD, CTRL_ALU(1)           ; d
+    %endif
+    S_SHF_R_U32_I       R25, _HD, 16, CTRL_ALU(6)       ; sh
+    S_SHF_R_U32_HI_R    R25, R50, R25, CTRL_ALU(6)
+    S_LOP3_I            R25, R25, 3, LOP3_AND, CTRL_ALU(6)
+    S_SHL_I             R25, R25, 4, CTRL_ALU(1)
+    S_SHF_R_U32_HI_R    R26, R49, (_HD + 1), CTRL_ALU(6) ; sl >> 4*ib
+    S_LOP3_I            R26, R26, 15, LOP3_AND, CTRL_ALU(6)
+    S_LOP3_R            R26, R26, R25, LOP3_OR, CTRL_ALU(6)
+    S_LOP3_I            R26, R26, 0x4b000000, LOP3_OR, CTRL_ALU(6)
+    S_FADD_I            R26, R26, 0xcb000020, CTRL_ALU(6) ; float(ls - 32)
+    S_FMUL_R            R24, R24, R26, CTRL_ALU(1)      ; dl
+    ; LUT byte offsets: lo_k = (qs >> 8k) & 15, hi_k = (qs >> 8k+4) & 15, times 4
+    S_SHL_I             R112, _QS, 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R113, _QS, 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R114, _QS, 6, CTRL_ALU(1)
+    S_SHF_R_U32_I       R115, _QS, 10, CTRL_ALU(1)
+    S_SHF_R_U32_I       R116, _QS, 14, CTRL_ALU(1)
+    S_SHF_R_U32_I       R117, _QS, 18, CTRL_ALU(1)
+    S_SHF_R_U32_I       R118, _QS, 22, CTRL_ALU(1)
+    S_SHF_R_U32_I       R119, _QS, 26, CTRL_ALU(1)
+    S_LOP3_I            R112, R112, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R113, R113, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R114, R114, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R115, R115, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R116, R116, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R117, R117, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R118, R118, 0x3c, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R119, R119, 0x3c, LOP3_AND, CTRL_ALU(4)
+    ; R112: lo0, R113: hi0, R114: lo1, R115: hi1, ... (bar 4)
+    S_LDS               R32, R112, 0, CTRL_WR(4, 1)
+    S_LDS               R33, R113, 0, CTRL_WR(4, 1)
+    S_LDS               R34, R114, 0, CTRL_WR(4, 1)
+    S_LDS               R35, R115, 0, CTRL_WR(4, 1)
+    S_LDS               R36, R116, 0, CTRL_WR(4, 1)
+    S_LDS               R37, R117, 0, CTRL_WR(4, 1)
+    S_LDS               R38, R118, 0, CTRL_WR(4, 1)
+    S_LDS               R39, R119, 0, CTRL_WR(4, 1)
+    %if _m == 0
+    S_FMUL_R            R27, R32, R16, CTRL_WAIT(24, 4) ; wait LUT (bar 4) + x (bar 3)
+    %else
+    S_FMUL_R            R27, R32, R16, CTRL_WAIT(16, 4) ; wait LUT (bar 4)
+    %endif
+    S_FFMA_R            R27, R33, R20, R27, CTRL_ALU(4)
+    S_FFMA_R            R27, R34, R17, R27, CTRL_ALU(4)
+    S_FFMA_R            R27, R35, R21, R27, CTRL_ALU(4)
+    S_FFMA_R            R27, R36, R18, R27, CTRL_ALU(4)
+    S_FFMA_R            R27, R37, R22, R27, CTRL_ALU(4)
+    S_FFMA_R            R27, R38, R19, R27, CTRL_ALU(4)
+    S_FFMA_R            R27, R39, R23, R27, CTRL_ALU(4)
+    S_FFMA_R            _AC, R24, R27, _AC, CTRL_ALU(4)
+    %undef _HD
+    %undef _QS
+    %undef _AC
+    %assign _m _m+1
+  %endrep
+%assign _s _s+1
+%endrep
+
+    ; warp reductions of R28 (gate) and R29 (up)
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY     R122, R28, _d, CTRL_WR(0, 1)
+        S_SHFL_BFLY     R123, R29, _d, CTRL_WR(1, 4)
+        S_FADD_R        R28, R28, R122, CTRL_WAIT(1, 1)
+        S_FADD_R        R29, R29, R123, CTRL_WAIT(2, 6)
+        %assign _d (_d >> 1)
+    %endrep
+
+    ; lane 0: y[slot * N + row] = silu(gate) * up
+    S_FMUL_I            R122, R28, F32_NEG_LOG2E, CTRL_ALU(6), PRED_P2
+    S_MUFU              MUFU_EX2, R122, R122, CTRL_WR(0, 4), PRED_P2
+    S_FADD_I            R122, R122, F32_ONE, CTRL_WAIT(1, 6), PRED_P2
+    S_MUFU              MUFU_RCP, R122, R122, CTRL_WR(0, 4), PRED_P2
+    S_FMUL_R            R28, R28, R122, CTRL_WAIT(1, 6), PRED_P2
+    S_FMUL_R            R28, R28, R29, CTRL_ALU(1), PRED_P2
+    S_IADD3_R           R52, R13, R62, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R120, R52, 4, R40, CTRL_ALU(6)
+    S_STG_E             R120, 0, R28, CTRL_RD(5, 2), PRED_P2
+
+    ; next row
+    S_IADD3_I           R62, R62, 1, RZ, CTRL_ALU(1)
+    S_IADD3_I           R15, R15, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_LT, P0, R15, 4, CTRL_WAIT_YLD(32, 13) ; store read R28/R120 (bar 5)
+    S_BRA               .v2_row, PRED_P0, CTRL_ALU(5)
+    FINISH
+
+; ============================================================================
 ; 9. k_mtp_eh_combine
 ;    For MTP input: R_out[b, c, d] = e2[b, d] + h2[b, c, d]
 ;    grid = ((dim + 255) / 256, batch, 1), block = 256, regs = 32, shmem = 0x400
