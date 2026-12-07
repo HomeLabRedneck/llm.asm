@@ -140,6 +140,14 @@ m2_rpc_call:
     show32 k_m1_ev_fn,ebx
     show32 k_m1_ev_res,[gsp_rx_wire+16+16]
     call nl
+    cmp ebx,0x1006                      ; OS_ERROR_LOG: print exceptType + Xid text
+    jne .no_xid
+    show32 k_m1_ev_res,[gsp_rx_wire+16+32]
+    mov byte [gsp_rx_wire+16+32+12+0xff],0
+    lea rdi,[gsp_rx_wire+16+32+12]
+    call puts
+    call nl
+.no_xid:
     cmp ebx,RPC_EV_LOAD_EXEC_HS_BINARY
     jne .poll
     lea rdi,[gsp_rx_wire+16]
