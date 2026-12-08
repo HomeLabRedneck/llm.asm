@@ -1390,6 +1390,17 @@ emit_fast_gemv:
     mov edi,k_gemv_q5k_b2
     cmp qword [batch],2
     jne .q5_1w
+%ifndef Q5K_V1
+    cmp dword [args+0x1c],2048
+    jne .q5_bn_go
+    cmp dword [args+0x20],1408
+    jne .q5_bn_go
+    test dword [rbx+tensor.n],3
+    jnz .q5_bn_go
+    mov dword [grid_y],1
+    OP_EX k_gemv_q5k_b2_k2048,rsi,128,128,1024
+    jmp .done
+%endif
 .q5_bn_go:
     mov dword [grid_y],1
     OP_EX edi,rsi,128,64,1024
