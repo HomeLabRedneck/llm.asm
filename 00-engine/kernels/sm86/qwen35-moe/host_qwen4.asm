@@ -840,6 +840,42 @@ emit_hc_read:
     ; 2. s_hc_lo = sR_norm @ down_t.T  ([batch, 8192] -> [batch, 256])
     mov qword [imma_input],0
     mov qword [decode_q_input],0
+    ; Fused down + inject: Q8_0, K 8192, batch <= 2, inject rows directly after down
+    test r14,r14
+    jz .hc_unfused
+    cmp dword [r12+tensor.type],8
+    jne .hc_unfused
+    cmp dword [r12+tensor.k],8192
+    jne .hc_unfused
+    cmp qword [batch],2
+    ja .hc_unfused
+    test dword [hc_lr],3
+    jnz .hc_unfused
+    mov rax,[r12+tensor.row]
+    imul rax,[hc_lr]
+    add rax,[r12+tensor.offset]
+    cmp rax,[r14+tensor.offset]
+    jne .hc_unfused
+    mov rax,[r12+tensor.offset]
+    add rax,[weights]
+    mov [args+0x00],rax
+    ARG64_AT 0x08,[sR_norm]
+    ARG64_AT 0x10,[s_hc_lo]
+    ARG64_AT 0x18,[s_hc_inj]
+    mov rax,[r12+tensor.row]
+    mov [args+0x20],eax
+    mov eax,[batch]
+    mov [args+0x24],eax
+    mov eax,[hc_lr]
+    mov [args+0x28],eax
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov esi,[hc_lr]
+    add esi,4
+    shr esi,2
+    OP_EX k_hc_down_inj_q8,rsi,512,120,1024
+    jmp .no_inj
+.hc_unfused:
     mov rdi,r12
     mov rsi,[sR_norm]
     mov rdx,[s_hc_lo]
