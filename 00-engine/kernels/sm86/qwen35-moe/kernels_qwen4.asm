@@ -384,6 +384,149 @@ KERNEL k_hc_write
     FINISH
 
 ; ============================================================================
+; 5b. k_hc_write_norm4  (dim == 2048)
+;    R[b, c, :] += bo[b, :] * (2 * sigmoid(inj[b, c] * 0.25))     (as k_hc_write)
+;    y[b, c, :]  = R[b, c, :] * rsqrt(mean(R^2) + eps) * w[c, :]  (as k_hc_norm4)
+;    Same float op order as the two kernels: bit-identical results.
+;    grid = (4, batch, 1), block = 256, regs = 64, shmem = 0x400
+;    c0[0x160] u64 R_va   c0[0x168] u64 bo_va   c0[0x170] u64 inj_va
+;    c0[0x178] u64 w_va   c0[0x180] u64 y_va    c0[0x188] f32 eps   c0[0x18c] f32 inv_dim
+; ============================================================================
+KERNEL k_hc_write_norm4
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)   ; c
+    S_S2R               R38, SR_CTAID_Y, CTRL_WR(2, 1)  ; b
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)          ; R_va
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)          ; bo_va
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)          ; inj_va
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R40, 0x178, CTRL_ALU(1)         ; w_va
+    S_MOV_C0            R41, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R42, 0x180, CTRL_ALU(1)         ; y_va
+    S_MOV_C0            R43, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x188, CTRL_ALU(1)         ; eps
+    S_MOV_C0            R12, 0x18c, CTRL_ALU(4)         ; inv_dim
+
+    S_IMAD_I            R39, R38, 4, R1, CTRL_WAIT(6, 6) ; stream = b*4 + c
+    S_SHL_I             R14, R39, 11, CTRL_ALU(6)       ; stream * 2048
+    S_IMAD_WIDE_U32_I   R4, R14, 4, R4, CTRL_ALU(1)     ; R base
+    S_IMAD_WIDE_U32_I   R42, R14, 4, R42, CTRL_ALU(1)   ; y base
+    S_IMAD_WIDE_U32_I   R8, R39, 4, R8, CTRL_ALU(1)     ; &inj[b*4 + c]
+    S_SHL_I             R14, R38, 11, CTRL_ALU(6)       ; b * 2048
+    S_IMAD_WIDE_U32_I   R6, R14, 4, R6, CTRL_ALU(1)     ; bo base
+    S_SHL_I             R14, R1, 11, CTRL_ALU(6)        ; c * 2048
+    S_IMAD_WIDE_U32_I   R40, R14, 4, R40, CTRL_ALU(1)   ; w base
+
+    S_LOP3_I            R2, R0, 31, LOP3_AND, CTRL_WAIT(1, 1) ; lane
+    S_SHF_R_U32_I       R3, R0, 5, CTRL_ALU(1)          ; warp
+    S_SHL_I             R15, R0, 2, CTRL_ALU(6)         ; tid * 4
+    S_IMAD_WIDE_U32_I   R32, R15, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R44, R15, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R34, R15, 4, R40, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R36, R15, 4, R42, CTRL_ALU(6)
+    S_LDG_E             R46, R8, 0, CTRL_WR(3, 1)       ; inj
+    S_LDG_E_128         R16, R32, 0,    CTRL_WR(1, 1)   ; R
+    S_LDG_E_128         R20, R32, 4096, CTRL_WR(1, 1)
+    S_LDG_E_128         R24, R44, 0,    CTRL_WR(2, 1)   ; bo
+    S_LDG_E_128         R28, R44, 4096, CTRL_WR(2, 1)
+    S_LDG_E_128         R48, R34, 0,    CTRL_WR(4, 1)   ; w
+    S_LDG_E_128         R52, R34, 4096, CTRL_WR(4, 2)
+
+    ; g = 2 * sigmoid(inj * 0.25)  (k_hc_write op order)
+    S_FMUL_I            R47, R46, 0xbe800000, CTRL_WAIT(8, 6)
+    S_FMUL_I            R47, R47, F32_LOG2E, CTRL_ALU(6)
+    S_MUFU              MUFU_EX2, R47, R47, CTRL_WR(0, 4)
+    S_FADD_I            R47, R47, F32_ONE, CTRL_WAIT(1, 6)
+    S_MUFU              MUFU_RCP, R47, R47, CTRL_WR(0, 4)
+    S_FMUL_I            R47, R47, 0x40000000, CTRL_WAIT(1, 6)
+
+    ; bo * g, then R + bo*g
+    %assign _i 0
+    %rep 8
+        %if _i == 0
+            S_FMUL_R    (R24+_i), (R24+_i), R47, CTRL_WAIT(4, 1)
+        %else
+            S_FMUL_R    (R24+_i), (R24+_i), R47, CTRL_ALU(1)
+        %endif
+        %assign _i _i+1
+    %endrep
+    %assign _i 0
+    %rep 8
+        %if _i == 0
+            S_FADD_R    (R16+_i), (R16+_i), (R24+_i), CTRL_WAIT(2, 1)
+        %elif _i == 7
+            S_FADD_R    (R16+_i), (R16+_i), (R24+_i), CTRL_ALU(4)
+        %else
+            S_FADD_R    (R16+_i), (R16+_i), (R24+_i), CTRL_ALU(1)
+        %endif
+        %assign _i _i+1
+    %endrep
+    S_STG_E_128         R32, 0,    R16, CTRL_RD(5, 1)
+    S_STG_E_128         R32, 4096, R20, CTRL_RD(5, 1)
+
+    ; sum of squares (k_hc_norm4 fast-path order)
+    S_FMUL_R            R13, R16, R16, CTRL_ALU(1)
+    S_FMUL_R            R14, R17, R17, CTRL_ALU(4)
+    S_FFMA_R            R13, R18, R18, R13, CTRL_ALU(1)
+    S_FFMA_R            R14, R19, R19, R14, CTRL_ALU(4)
+    S_FFMA_R            R13, R20, R20, R13, CTRL_ALU(1)
+    S_FFMA_R            R14, R21, R21, R14, CTRL_ALU(4)
+    S_FFMA_R            R13, R22, R22, R13, CTRL_ALU(1)
+    S_FFMA_R            R14, R23, R23, R14, CTRL_ALU(4)
+    S_FADD_R            R13, R13, R14, CTRL_ALU(6)
+
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY     R14, R13, _d, CTRL_WR(0, 4)
+        S_FADD_R        R13, R13, R14, CTRL_WAIT(1, 6)
+        %assign _d (_d >> 1)
+    %endrep
+
+    S_ISETP_U32_I       CMP_EQ, P0, R2, 0, CTRL_YLD(13)
+    S_SHL_I             R14, R3, 2, CTRL_ALU(6)
+    S_STS               R14, 0, R13, CTRL_ALU(4), PRED_P0
+    S_BAR_SYNC          CTRL_ALU(6)
+
+    S_LDS_128           R56, RZ, 0, CTRL_WR(0, 4)
+    S_FADD_R            R13, R56, R57, CTRL_WAIT(1, 1)
+    S_FADD_R            R14, R58, R59, CTRL_ALU(4)
+    S_LDS_128           R56, RZ, 16, CTRL_WR(0, 1)
+    S_FADD_R            R13, R13, R14, CTRL_ALU(4)
+    S_FADD_R            R14, R56, R57, CTRL_WAIT(1, 1)
+    S_FADD_R            R15, R58, R59, CTRL_ALU(4)
+    S_FADD_R            R14, R14, R15, CTRL_ALU(4)
+    S_FADD_R            R13, R13, R14, CTRL_ALU(4)
+    S_FFMA_R            R13, R13, R12, R11, CTRL_ALU(6)
+    S_MUFU              MUFU_RSQ, R13, R13, CTRL_WR(0, 4)
+
+    %assign _i 0
+    %rep 8
+        %if _i == 0
+            S_FMUL_R    (R24+_i), (R16+_i), R13, CTRL_WAIT(17, 1)
+        %elif _i == 7
+            S_FMUL_R    (R24+_i), (R16+_i), R13, CTRL_ALU(4)
+        %else
+            S_FMUL_R    (R24+_i), (R16+_i), R13, CTRL_ALU(1)
+        %endif
+        %assign _i _i+1
+    %endrep
+    %assign _i 0
+    %rep 8
+        %if _i == 7
+            S_FMUL_R    (R24+_i), (R24+_i), (R48+_i), CTRL_ALU(4)
+        %else
+            S_FMUL_R    (R24+_i), (R24+_i), (R48+_i), CTRL_ALU(1)
+        %endif
+        %assign _i _i+1
+    %endrep
+    S_STG_E_128         R36, 0,    R24, CTRL_RD(5, 1)
+    S_STG_E_128         R36, 4096, R28, CTRL_RD(5, 1)
+    S_EXIT              PRED_PT, CTRL_WAIT(32, 5) ; SM120 frees registers at EXIT: wait for the store reads
+    FINISH
+
+; ============================================================================
 ; 6. k_ple_gate_bcast
 ;    For each (b, c):
 ;      s = dot(key[b,c], qry[b,c]) * inv_sqrt_dim

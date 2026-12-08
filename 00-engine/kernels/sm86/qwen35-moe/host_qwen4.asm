@@ -115,6 +115,11 @@ alignb 8
 ; GPU buffers for Qwen4 (allocated in qwen4_alloc)
 sR:             resq 1              ; [CHUNK, 4*dim] f32
 sR_norm:        resq 1              ; [CHUNK, 4*dim] f32
+hc_pend_R:      resq 1              ; deferred k_hc_write (0 = none)
+hc_pend_bo:     resq 1
+hc_pend_inj:    resq 1
+hc_pend_b:      resq 1
+hc_save:        resb 256 + 28
 s_hc_lo:        resq 1              ; [CHUNK, hc_lr] f32
 s_hc_inj:       resq 1              ; [CHUNK, 4] f32
 s_hc_gate:      resq 1              ; [CHUNK, 4*dim] f32
@@ -797,6 +802,37 @@ qwen4_ple_stage:
 ; RDI = x_va, RSI = w_tensor*, RDX = y_va
 ; ============================================================================
 emit_hc_norm4:
+    cmp qword [hc_pend_R],0
+    je .plain
+    cmp rdi,[hc_pend_R]
+    jne .plain                      ; launch_ex flushes the pending write first
+    cmp rdx,rdi
+    je .plain
+    mov rax,[batch]
+    cmp rax,[hc_pend_b]
+    jne .plain
+    mov qword [hc_pend_R],0
+    mov [args+0x00],rdi
+    mov rax,[hc_pend_bo]
+    mov [args+0x08],rax
+    mov rax,[hc_pend_inj]
+    mov [args+0x10],rax
+    mov rax,[rsi+tensor.offset]
+    add rax,[weights]
+    mov [args+0x18],rax
+    mov [args+0x20],rdx
+    mov eax,[epsilon]
+    mov [args+0x28],eax
+    movss xmm0,[one]
+    cvtsi2ss xmm1,qword [dim]
+    divss xmm0,xmm1
+    movss [args+0x2c],xmm0
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    OP_EX k_hc_write_norm4,4,256,64,1024
+    ret
+.plain:
     mov [args+0x00],rdi
     mov rax,[rsi+tensor.offset]
     add rax,[weights]
@@ -977,6 +1013,17 @@ emit_hc_read:
 ; Emit Hyper-Connection residual write: sR += blk_out * 2*sigmoid(s_hc_inj/4)
 ; RDI = R_va, RSI = blk_out_va, RDX = inj_va
 emit_hc_write:
+    cmp qword [dim],2048
+    jne .now
+    cmp qword [hc_pend_R],0
+    jne .now                        ; (never: a pending write is consumed or flushed first)
+    mov [hc_pend_R],rdi
+    mov [hc_pend_bo],rsi
+    mov [hc_pend_inj],rdx
+    mov rax,[batch]
+    mov [hc_pend_b],rax
+    ret
+.now:
     mov [args+0x00],rdi
     mov [args+0x08],rsi
     mov [args+0x10],rdx
@@ -988,6 +1035,65 @@ emit_hc_write:
     add rsi,255
     shr rsi,8
     OP_EX k_hc_write,rsi,256,32,1024
+    ret
+
+; launch_ex entry with a pending k_hc_write: save the next launch's state,
+; emit the write, restore, continue the original launch. EDI/ESI = next launch.
+hc_launch_hook:
+    call hc_flush
+    jmp launch_ex_go
+
+; Emit a pending k_hc_write now (no-op when none). Preserves the GPRs and the
+; caller's args / grid / launch fields. Called from launch_ex and at graph ends.
+hc_flush:
+    cmp qword [hc_pend_R],0
+    jne .go
+    ret
+.go:
+    push rax
+    push rcx
+    push rdx
+    push rdi
+    push rsi
+    push r8
+    push r9
+    push r10
+    push r11
+    lea rsi,[args]
+    lea rdi,[hc_save]
+    mov ecx,256
+    rep movsb
+    lea rsi,[grid_y]
+    mov ecx,28
+    rep movsb
+    mov rax,[hc_pend_R]
+    mov qword [hc_pend_R],0
+    mov [args+0x00],rax
+    mov rax,[hc_pend_bo]
+    mov [args+0x08],rax
+    mov rax,[hc_pend_inj]
+    mov [args+0x10],rax
+    mov dword [args+0x18],2048
+    mov eax,[hc_pend_b]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    OP_EX k_hc_write,8,256,32,1024
+    lea rsi,[hc_save]
+    lea rdi,[args]
+    mov ecx,256
+    rep movsb
+    lea rdi,[grid_y]
+    mov ecx,28
+    rep movsb
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rsi
+    pop rdi
+    pop rdx
+    pop rcx
+    pop rax
     ret
 
 ; ============================================================================

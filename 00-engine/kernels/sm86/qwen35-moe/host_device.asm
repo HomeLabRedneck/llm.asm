@@ -246,6 +246,9 @@ launch:
 ; Caller fills args, grid_y, grid_z, k_block_x, k_regs, k_shmem, k_smem_cfg, k_prefetch.
 ; Targets [qmd_pool] unless building persistent decode graph ([build_target_pool]).
 launch_ex:
+    cmp qword [hc_pend_R],0
+    jne hc_launch_hook
+launch_ex_go:
 %ifdef PROFILE_MTP
     mov rax,[pending]
     cmp eax,4096
@@ -641,6 +644,7 @@ submit_and_wait:
 
 ; Submit a complete linked dynamic device graph from qmd_host -> qmd_pool.
 flush_graph:
+    call hc_flush
     push rbx
     mov rbx,[pending]
     test rbx,rbx
@@ -677,6 +681,7 @@ flush_graph:
 ; Expects [pending] = dec_tot_cnt and [dec_fwd_cnt] already recorded.
 ; Linked end-to-end by default (dec_linked = 1); slot (dec_fwd_cnt-1) has REL0_EN=0.
 bake_decode_pool:
+    call hc_flush
     push rbx
     mov rax,[pending]
     mov [dec_tot_cnt],rax
@@ -763,6 +768,7 @@ run_decode_pool:
 
 ; Bake pending QMDs in qmd_host into static BAR-mapped pool RDI. Returns RAX = QMD count.
 bake_static_pool:
+    call hc_flush
     push rbx
     push r12
     mov r12,rdi
