@@ -1398,6 +1398,60 @@ emit_fast_gemv:
     test dword [rbx+tensor.n],3
     jnz .q5_bn_go
     mov dword [grid_y],1
+%ifndef Q5K_NOPIPE
+    cmp dword [args+0x24],0
+    jne .q5_k2048
+    mov r8d,[rbx+tensor.n]
+    shr r8d,1                       ; NG1
+    xor r10d,r10d                   ; NG2
+    mov qword [args+0x28],0
+    mov dword [args+0x30],0
+%ifdef SM120
+    mov r9,[dual_t]                 ; z joins when it is the next rows of the same weight tensor
+    test r9,r9
+    jz .q5_seg
+    cmp dword [r9+tensor.type],13
+    jne .q5_seg
+    cmp dword [r9+tensor.k],2048
+    jne .q5_seg
+    cmp qword [r9+tensor.row],1408
+    jne .q5_seg
+    mov eax,[r9+tensor.n]
+    test eax,1
+    jnz .q5_seg
+    mov edx,[rbx+tensor.n]
+    imul rdx,rdx,1408
+    add rdx,[rbx+tensor.offset]
+    cmp rdx,[r9+tensor.offset]
+    jne .q5_seg
+    mov rdx,[dual_y]
+    mov [args+0x28],rdx             ; y2
+    mov [args+0x30],eax             ; M2
+    shr eax,1
+    mov r10d,eax
+    mov qword [dual_done],1
+.q5_seg:
+%endif
+    ; iters = ceil((NG1 + NG2) / 680), G = ceil(NG / iters): grid <= 680 = 4 CTAs x 170 SMs
+    lea eax,[r8d+r10d+679]
+    xor edx,edx
+    mov ecx,680
+    div ecx
+    mov ecx,eax
+    lea eax,[r8d+ecx-1]
+    xor edx,edx
+    div ecx
+    mov [args+0x34],eax             ; G1
+    mov esi,eax
+    lea eax,[r10d+ecx-1]
+    xor edx,edx
+    div ecx
+    mov [args+0x38],eax             ; G2
+    add esi,eax
+    OP_EX k_gemv_q5k_b2_k2048p,rsi,128,128,1024
+    jmp .done
+.q5_k2048:
+%endif
     OP_EX k_gemv_q5k_b2_k2048,rsi,128,128,1024
     jmp .done
 %endif
