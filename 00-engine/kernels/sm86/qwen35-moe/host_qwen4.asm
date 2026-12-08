@@ -896,6 +896,36 @@ emit_hc_read:
     call emit_fast_gemv
 .no_inj:
 
+    ; Fused silu + up (Q6_K) + gate mean: batch <= 2, dim 2048, up [8192 x 256]
+    cmp dword [r13+tensor.type],14
+    jne .hc_up_unfused
+    cmp dword [r13+tensor.k],256
+    jne .hc_up_unfused
+    cmp dword [r13+tensor.n],8192
+    jne .hc_up_unfused
+    cmp qword [r13+tensor.row],210
+    jne .hc_up_unfused
+    cmp qword [dim],2048
+    jne .hc_up_unfused
+    cmp qword [batch],2
+    ja .hc_up_unfused
+    mov rax,[r13+tensor.offset]
+    add rax,[weights]
+    mov [args+0x00],rax
+    ARG64_AT 0x08,[s_hc_lo]
+    ARG64_AT 0x10,[sR_norm]
+    mov [args+0x18],r15
+    mov dword [args+0x20],2048
+    mov eax,[batch]
+    mov [args+0x24],eax
+    mov edx,[q4_inv_hc]
+    mov [args+0x28],edx
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_hc_up_gate_q6k,256,256,120,1024
+    jmp .hc_up_done
+.hc_up_unfused:
+
     ; 4. s_hc_lo = silu(s_hc_lo * 0.25)
     ARG64_AT 0x00,[s_hc_lo]
     mov rax,[batch]
@@ -932,6 +962,7 @@ emit_hc_read:
     add rsi,255
     shr rsi,8
     OP_EX k_hc_gate_mean,rsi,256,32,1024
+.hc_up_done:
 
     ; Reset quantized activation cache (mixed_out is fresh FP32!)
     mov qword [imma_input],0
