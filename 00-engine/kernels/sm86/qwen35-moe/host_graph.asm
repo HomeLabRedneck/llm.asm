@@ -3003,10 +3003,17 @@ emit_one_layer:
     jnz .moe_iq4_v1
     mov dword [k_block_x],128
     mov dword [k_regs],128
+%ifdef GU_V2
     mov dword [k_shmem],0x2200
     mov dword [k_smem_cfg],17
     mov dword [k_prefetch],4096
     mov edi,k_moe_gate_up_swiglu_iq4xs_v2
+%else
+    mov dword [k_shmem],0x1100
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],4096
+    mov edi,k_moe_gate_up_swiglu_iq4xs_v3
+%endif
     mov rsi,[ffwidth]
     shr rsi,4
     call launch_ex

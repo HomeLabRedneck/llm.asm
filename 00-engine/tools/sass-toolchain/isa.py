@@ -136,6 +136,7 @@ form("SHF.R.U32", 0x0819, 0x1600, "{D}, {A}, {N}, {C}")
 form("SHF.R.U32.HI", 0x0219, 0x11600, "{D}, {A}, {B}, {C}")
 form("SHF.L.U32", 0x0219, 0x600, "{D}, {A}, {B}, {C}")
 form("PRMT", 0x0816, 0, "{D}, {A}, {H}, {C}")
+form("PRMT", 0x0216, 0, "{D}, {A}, {B}, {C}")
 form("IDP.4A.S8.S8", 0x0226, 0x600, "{D}, {A}, {B}, {C}")
 form("IMMA.16832.S8.S8", 0x0237, 0x405c00, "{D}, {A}.ROW, {B}.COL, {C}")
 # Ada FP8 forms from ptxas 12.8 sm_89 (m16n8k32 with FP32 accumulation).

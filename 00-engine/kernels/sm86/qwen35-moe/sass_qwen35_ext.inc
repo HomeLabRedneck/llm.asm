@@ -46,6 +46,12 @@
 %define LOP3_A_OR_BC    0xf8    ; A | (B & C)
 %define LOP3_AND_NOT_B  0x30    ; A & ~B
 
+; S_PRMT_R Rd, Ra, Rsel, Rb, ctrl [, pred]  (PRMT Rd, Ra, Rsel, Rb: bytes 0-3 Ra, 4-7 Rb)
+%macro S_PRMT_R 5-6 PRED_PT
+    dq (0x0216 | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (((%4) & 255) | (%5))
+%endmacro
+
 ; S_LOP3_3I Rd, Ra, imm32, Rc, lut8, ctrl [, pred]
 %macro S_LOP3_3I 6-7 PRED_PT
     dq (0x0812 | (((%7) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 0xffffffff) << 32))
