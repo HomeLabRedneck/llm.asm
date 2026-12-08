@@ -1240,6 +1240,39 @@ emit_fast_gemv:
     jmp .q8_layout
 .q8_has_imma:
     ARG64_AT 0x00,[rbx+tensor.imma]
+%ifdef SM120
+    ; batch 2: weights read once for both tokens (K 512 / 2048 / 4096)
+    cmp qword [batch],2
+    jne .q8p_std
+    mov esi,[rbx+tensor.n]
+    cmp ecx,4096
+    jne .q8p_b2_2k
+    test esi,1
+    jnz .q8p_std
+    shr esi,1
+    mov edi,k_gemv_q8p_b2_k4096
+    jmp .q8p_b2
+.q8p_b2_2k:
+    cmp ecx,2048
+    jne .q8p_b2_512
+    test esi,3
+    jnz .q8p_std
+    shr esi,2
+    mov edi,k_gemv_q8p_b2_k2048
+    jmp .q8p_b2
+.q8p_b2_512:
+    cmp ecx,512
+    jne .q8p_std
+    test esi,7
+    jnz .q8p_std
+    shr esi,3
+    mov edi,k_gemv_q8p_b2_k512
+.q8p_b2:
+    mov dword [grid_y],1
+    OP_EX edi,rsi,128,128,1024
+    jmp .done
+.q8p_std:
+%endif
     mov edi,k_gemv_q8_planar
     cmp qword [batch],1
     jne .q8_layout
