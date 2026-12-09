@@ -119,6 +119,8 @@ hc_pend_R:      resq 1              ; deferred k_hc_write (0 = none)
 hc_pend_bo:     resq 1
 hc_pend_inj:    resq 1
 hc_pend_b:      resq 1
+hc_pend_split:  resq 1
+hc_split:       resq 1              ; 1: s_hc_lo / s_hc_inj hold two K-half partials
 hc_save:        resb 256 + 28
 s_hc_lo:        resq 1              ; [CHUNK, hc_lr] f32
 s_hc_inj:       resq 1              ; [CHUNK, 4] f32
@@ -830,6 +832,8 @@ emit_hc_norm4:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
+    mov eax,[hc_pend_split]
+    mov [args+0x30],eax
     OP_EX k_hc_write_norm4,4,256,64,1024
     ret
 .plain:
@@ -904,14 +908,16 @@ emit_hc_read:
     mov [args+0x24],eax
     mov eax,[hc_lr]
     mov [args+0x28],eax
-    mov dword [grid_y],1
+    mov qword [hc_split],1
+    mov dword [grid_y],2            ; K halves
     mov dword [grid_z],1
     mov esi,[hc_lr]
     add esi,4
     shr esi,2
-    OP_EX k_hc_down_inj_q8,rsi,512,120,1024
+    OP_EX k_hc_down_inj_q8,rsi,256,120,1024
     jmp .no_inj
 .hc_unfused:
+    mov qword [hc_split],0
     mov rdi,r12
     mov rsi,[sR_norm]
     mov rdx,[s_hc_lo]
@@ -958,7 +964,9 @@ emit_hc_read:
     mov [args+0x28],edx
     mov dword [grid_y],1
     mov dword [grid_z],1
-    OP_EX k_hc_up_gate_q6k,256,256,120,1024
+    mov eax,[hc_split]
+    mov [args+0x2c],eax
+    OP_EX k_hc_up_gate_q6k,256,256,128,1024
     jmp .hc_up_done
 .hc_up_unfused:
 
@@ -1022,6 +1030,8 @@ emit_hc_write:
     mov [hc_pend_inj],rdx
     mov rax,[batch]
     mov [hc_pend_b],rax
+    mov rax,[hc_split]
+    mov [hc_pend_split],rax
     ret
 .now:
     mov [args+0x00],rdi
@@ -1034,7 +1044,9 @@ emit_hc_write:
     mov rsi,[dim]
     add rsi,255
     shr rsi,8
-    OP_EX k_hc_write,rsi,256,32,1024
+    mov eax,[hc_split]
+    mov [args+0x1c],eax
+    OP_EX k_hc_write,rsi,256,40,1024
     ret
 
 ; launch_ex entry with a pending k_hc_write: save the next launch's state,
@@ -1074,10 +1086,12 @@ hc_flush:
     mov rax,[hc_pend_inj]
     mov [args+0x10],rax
     mov dword [args+0x18],2048
+    mov eax,[hc_pend_split]
+    mov [args+0x1c],eax
     mov eax,[hc_pend_b]
     mov [grid_y],eax
     mov dword [grid_z],1
-    OP_EX k_hc_write,8,256,32,1024
+    OP_EX k_hc_write,8,256,40,1024
     lea rsi,[hc_save]
     lea rdi,[args]
     mov ecx,256

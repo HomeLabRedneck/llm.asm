@@ -322,11 +322,12 @@ KERNEL k_hc_gate_mean
 ; ============================================================================
 ; 5. k_hc_write
 ;    R[b, c, d] += blk_out[b, d] * (2.0 * sigmoid(inject[b, c] * 0.25))
-;    grid = ((dim + 255) / 256, batch, 1), block = 256, regs = 32, shmem = 0x400
+;    grid = ((dim + 255) / 256, batch, 1), block = 256, regs = 40, shmem = 0x400
 ;    c0[0x160] u64 R_va           (in-place [batch, 4*dim])
 ;    c0[0x168] u64 bo_va          ([batch, dim])
 ;    c0[0x170] u64 inj_va         ([batch, 4])
 ;    c0[0x178] u32 dim
+;    c0[0x17c] u32 split (!= 0: inj = inj[b] + inj[2 + b], the two K halves of hc down)
 ; ============================================================================
 KERNEL k_hc_write
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -354,6 +355,13 @@ KERNEL k_hc_write
 
     S_LDG_E             R24, R6, 0, CTRL_WR(0, 1)       ; bo (bar 0)
     S_LDG_E_128         R16, R8, 0, CTRL_WR(1, 4)       ; inj[0..3] (bar 1)
+    S_MOV_C0            R26, 0x17c, CTRL_ALU(6)         ; split
+    S_ISETP_U32_I       CMP_NE, P5, R26, 0, CTRL_YLD(13)
+    S_LDG_E_128         R28, R8, 32, CTRL_WR(1, 4), PRED_P5 ; inj partial 1
+    S_FADD_R            R16, R16, R28, CTRL_WAIT(2, 1), PRED_P5
+    S_FADD_R            R17, R17, R29, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R18, R18, R30, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R19, R19, R31, CTRL_ALU(4), PRED_P5
 
     ; w[c] = 2.0 * sigmoid(inj[c] * 0.25) for c=0..3
     %assign _c 0
@@ -391,6 +399,7 @@ KERNEL k_hc_write
 ;    grid = (4, batch, 1), block = 256, regs = 64, shmem = 0x400
 ;    c0[0x160] u64 R_va   c0[0x168] u64 bo_va   c0[0x170] u64 inj_va
 ;    c0[0x178] u64 w_va   c0[0x180] u64 y_va    c0[0x188] f32 eps   c0[0x18c] f32 inv_dim
+;    c0[0x190] u32 split (!= 0: inj = inj[b*4+c] + inj[8 + b*4+c], the two K halves of hc down)
 ; ============================================================================
 KERNEL k_hc_write_norm4
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -426,7 +435,10 @@ KERNEL k_hc_write_norm4
     S_IMAD_WIDE_U32_I   R44, R15, 4, R6, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R34, R15, 4, R40, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R36, R15, 4, R42, CTRL_ALU(6)
+    S_MOV_C0            R13, 0x190, CTRL_ALU(6)         ; split
+    S_ISETP_U32_I       CMP_NE, P5, R13, 0, CTRL_YLD(13)
     S_LDG_E             R46, R8, 0, CTRL_WR(3, 1)       ; inj
+    S_LDG_E             R10, R8, 32, CTRL_WR(3, 1), PRED_P5 ; inj partial 1
     S_LDG_E_128         R16, R32, 0,    CTRL_WR(1, 1)   ; R
     S_LDG_E_128         R20, R32, 4096, CTRL_WR(1, 1)
     S_LDG_E_128         R24, R44, 0,    CTRL_WR(2, 1)   ; bo
@@ -435,7 +447,8 @@ KERNEL k_hc_write_norm4
     S_LDG_E_128         R52, R34, 4096, CTRL_WR(4, 2)
 
     ; g = 2 * sigmoid(inj * 0.25)  (k_hc_write op order)
-    S_FMUL_I            R47, R46, 0xbe800000, CTRL_WAIT(8, 6)
+    S_FADD_R            R46, R46, R10, CTRL_WAIT(8, 6), PRED_P5
+    S_FMUL_I            R47, R46, 0xbe800000, CTRL_ALU(6)
     S_FMUL_I            R47, R47, F32_LOG2E, CTRL_ALU(6)
     S_MUFU              MUFU_EX2, R47, R47, CTRL_WR(0, 4)
     S_FADD_I            R47, R47, F32_ONE, CTRL_WAIT(1, 6)
@@ -2708,10 +2721,12 @@ KERNEL k_moe_gate_up_swiglu_iq4xs_v3
 ; 8c. k_hc_down_inj_q8  (Q8_0, K == 8192, batch <= 2)
 ;    Rows [0, hc_lr) -> y_lo[t*hc_lr + row], rows [hc_lr, hc_lr+4) -> y_inj[t*4 + row-hc_lr]
 ;    (down and inject are consecutive rows of one hc_*_down_inject tensor).
-;    CTA = 4 rows x both tokens; warp w (0..15) owns chunks w and w+16
-;    (chunk = 256 elems = 8 Q8_0 blocks = 272 B). All 40 loads per lane issue
-;    up front; each weight is decoded once and used for both tokens.
-;    grid = ((hc_lr + 4) / 4, 1, 1), block = 512, regs = 112, shmem = 0x400
+;    K split in two: CTA (x, h) = 4 rows x both tokens x K half h; warp w (0..7) owns
+;    chunks 16h + w and 16h + w + 8 (chunk = 256 elems = 8 Q8_0 blocks = 272 B).
+;    CTA h writes a PARTIAL sum to y_lo[(2h + t)*hc_lr + row] / y_inj[(2h + t)*4 + row-hc_lr];
+;    consumers add the two halves (c0 split flag). All 40 loads per lane issue up front;
+;    each weight is decoded once and used for both tokens.
+;    grid = ((hc_lr + 4) / 4, 2, 1), block = 256, regs = 112, shmem = 0x400
 ;    c0[0x160] u64 w_va (row 0)   c0[0x168] u64 x_va [batch, 8192] f32
 ;    c0[0x170] u64 y_lo_va        c0[0x178] u64 y_inj_va
 ;    c0[0x180] u32 row_stride     c0[0x184] u32 batch   c0[0x188] u32 hc_lr
@@ -2719,6 +2734,7 @@ KERNEL k_moe_gate_up_swiglu_iq4xs_v3
 KERNEL k_hc_down_inj_q8
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R3, SR_CTAID_Y, CTRL_WR(2, 1)  ; h
     S_MOV_C0            R6, 0x160, CTRL_ALU(1)          ; w_va
     S_MOV_C0            R7, 0x164, CTRL_ALU(1)
     S_MOV_C0            R12, 0x168, CTRL_ALU(1)         ; x_va
@@ -2728,7 +2744,7 @@ KERNEL k_hc_down_inj_q8
     S_MOV_I             R4, F32_MAGIC_B1, CTRL_ALU(1)
     S_MOV_I             R5, 0x80808080, CTRL_ALU(4)
 
-    S_SHF_R_U32_I       R8, R0, 5, CTRL_WAIT(3, 6)      ; warp (wait tid + ctaid)
+    S_SHF_R_U32_I       R8, R0, 5, CTRL_WAIT(7, 6)      ; warp (wait tid + ctaid x/y)
     S_LOP3_I            R9, R0, 31, LOP3_AND, CTRL_ALU(6) ; lane
     S_SHF_R_U32_I       R50, R9, 2, CTRL_ALU(6)         ; blk
     S_LOP3_I            R51, R9, 3, LOP3_AND, CTRL_ALU(6) ; sub
@@ -2743,20 +2759,22 @@ KERNEL k_hc_down_inj_q8
     S_SHL_I             R53, R1, 2, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R6, R53, R14, R6, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R8, 272, R6, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R3, 4352, R6, CTRL_ALU(6)   ; + h * 16 chunks
     S_IMAD_WIDE_U32_I   R10, R50, 1, R6, CTRL_ALU(1)    ; Pd
     S_IMAD_WIDE_U32_I   R6, R51, 1, R6, CTRL_ALU(1)     ; Pq
     ; Px = x + warp*1024 + lane*32
     S_IMAD_WIDE_U32_I   R12, R8, 1024, R12, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R12, R9, 32, R12, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R12, R3, 16384, R12, CTRL_ALU(6) ; + h * 4096 elems
 
     S_LDG_E_128         R16, R12, 0, CTRL_WR(1, 1)
     S_LDG_E_128         R20, R12, 16, CTRL_WR(1, 1)
-    S_LDG_E_128         R24, R12, 16384, CTRL_WR(1, 1)
-    S_LDG_E_128         R28, R12, 16400, CTRL_WR(1, 1)
+    S_LDG_E_128         R24, R12, 8192, CTRL_WR(1, 1)
+    S_LDG_E_128         R28, R12, 8208, CTRL_WR(1, 1)
     S_LDG_E_128         R32, R12, 32768, CTRL_WR(1, 1)
     S_LDG_E_128         R36, R12, 32784, CTRL_WR(1, 1)
-    S_LDG_E_128         R40, R12, 49152, CTRL_WR(1, 1)
-    S_LDG_E_128         R44, R12, 49168, CTRL_WR(1, 1)
+    S_LDG_E_128         R40, R12, 40960, CTRL_WR(1, 1)
+    S_LDG_E_128         R44, R12, 40976, CTRL_WR(1, 1)
     S_LDG_E             R64, R6, 0*8704 + 0*4352, CTRL_WR(1, 1)
     S_LDG_E             R65, R6, 0*8704 + 0*4352 + 4, CTRL_WR(1, 1)
     S_LDG_E             R66, R6, 0*8704 + 0*4352 + 8, CTRL_WR(1, 1), PRED_NP4
@@ -2773,22 +2791,22 @@ KERNEL k_hc_down_inj_q8
     S_LDG_E             R77, R6, 3*8704 + 0*4352 + 4, CTRL_WR(1, 1)
     S_LDG_E             R78, R6, 3*8704 + 0*4352 + 8, CTRL_WR(1, 1), PRED_NP4
     S_LDG_E_U16         R79, R10, 3*8704 + 0*4352, CTRL_WR(1, 1)
-    S_LDG_E             R80, R6, 0*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R81, R6, 0*8704 + 1*4352 + 4, CTRL_WR(1, 1)
-    S_LDG_E             R82, R6, 0*8704 + 1*4352 + 8, CTRL_WR(1, 1), PRED_NP4
-    S_LDG_E_U16         R83, R10, 0*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R84, R6, 1*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R85, R6, 1*8704 + 1*4352 + 4, CTRL_WR(1, 1)
-    S_LDG_E             R86, R6, 1*8704 + 1*4352 + 8, CTRL_WR(1, 1), PRED_NP4
-    S_LDG_E_U16         R87, R10, 1*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R88, R6, 2*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R89, R6, 2*8704 + 1*4352 + 4, CTRL_WR(1, 1)
-    S_LDG_E             R90, R6, 2*8704 + 1*4352 + 8, CTRL_WR(1, 1), PRED_NP4
-    S_LDG_E_U16         R91, R10, 2*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R92, R6, 3*8704 + 1*4352, CTRL_WR(1, 1)
-    S_LDG_E             R93, R6, 3*8704 + 1*4352 + 4, CTRL_WR(1, 1)
-    S_LDG_E             R94, R6, 3*8704 + 1*4352 + 8, CTRL_WR(1, 1), PRED_NP4
-    S_LDG_E_U16         R95, R10, 3*8704 + 1*4352, CTRL_WR(1, 1)
+    S_LDG_E             R80, R6, 0*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R81, R6, 0*8704 + 1*2176 + 4, CTRL_WR(1, 1)
+    S_LDG_E             R82, R6, 0*8704 + 1*2176 + 8, CTRL_WR(1, 1), PRED_NP4
+    S_LDG_E_U16         R83, R10, 0*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R84, R6, 1*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R85, R6, 1*8704 + 1*2176 + 4, CTRL_WR(1, 1)
+    S_LDG_E             R86, R6, 1*8704 + 1*2176 + 8, CTRL_WR(1, 1), PRED_NP4
+    S_LDG_E_U16         R87, R10, 1*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R88, R6, 2*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R89, R6, 2*8704 + 1*2176 + 4, CTRL_WR(1, 1)
+    S_LDG_E             R90, R6, 2*8704 + 1*2176 + 8, CTRL_WR(1, 1), PRED_NP4
+    S_LDG_E_U16         R91, R10, 2*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R92, R6, 3*8704 + 1*2176, CTRL_WR(1, 1)
+    S_LDG_E             R93, R6, 3*8704 + 1*2176 + 4, CTRL_WR(1, 1)
+    S_LDG_E             R94, R6, 3*8704 + 1*2176 + 8, CTRL_WR(1, 1), PRED_NP4
+    S_LDG_E_U16         R95, R10, 3*8704 + 1*2176, CTRL_WR(1, 1)
     S_MOV_I             R96, F32_ZERO, CTRL_ALU(1)
     S_MOV_I             R97, F32_ZERO, CTRL_ALU(1)
     S_MOV_I             R98, F32_ZERO, CTRL_ALU(1)
@@ -3242,7 +3260,7 @@ KERNEL k_hc_down_inj_q8
     S_STS               R53, 24, R102, CTRL_RD(5, 2), PRED_P0
     S_STS               R53, 28, R103, CTRL_RD(5, 2), PRED_P0
     S_BAR_SYNC          CTRL_WAIT(32, 6)
-    ; threads 0..7: i = tid (row r = i>>1, token t = i&1); sum 16 warp partials
+    ; threads 0..7: i = tid (row r = i>>1, token t = i&1); sum 8 warp partials
     S_ISETP_U32_I       CMP_GE, P0, R0, 8, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
     S_SHL_I             R53, R0, 2, CTRL_ALU(6)
@@ -3254,14 +3272,6 @@ KERNEL k_hc_down_inj_q8
     S_LDS               R69, R53, 160, CTRL_WR(0, 1)
     S_LDS               R70, R53, 192, CTRL_WR(0, 1)
     S_LDS               R71, R53, 224, CTRL_WR(0, 1)
-    S_LDS               R72, R53, 256, CTRL_WR(0, 1)
-    S_LDS               R73, R53, 288, CTRL_WR(0, 1)
-    S_LDS               R74, R53, 320, CTRL_WR(0, 1)
-    S_LDS               R75, R53, 352, CTRL_WR(0, 1)
-    S_LDS               R76, R53, 384, CTRL_WR(0, 1)
-    S_LDS               R77, R53, 416, CTRL_WR(0, 1)
-    S_LDS               R78, R53, 448, CTRL_WR(0, 1)
-    S_LDS               R79, R53, 480, CTRL_WR(0, 1)
     S_FADD_R            R60, R64, R65, CTRL_WAIT(1, 4)
     S_FADD_R            R60, R60, R66, CTRL_ALU(4)
     S_FADD_R            R60, R60, R67, CTRL_ALU(4)
@@ -3269,14 +3279,6 @@ KERNEL k_hc_down_inj_q8
     S_FADD_R            R60, R60, R69, CTRL_ALU(4)
     S_FADD_R            R60, R60, R70, CTRL_ALU(4)
     S_FADD_R            R60, R60, R71, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R72, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R73, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R74, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R75, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R76, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R77, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R78, CTRL_ALU(4)
-    S_FADD_R            R60, R60, R79, CTRL_ALU(4)
     S_MOV_C0            R54, 0x184, CTRL_ALU(1)         ; batch
     S_MOV_C0            R55, 0x188, CTRL_ALU(1)         ; hc_lr
     S_LOP3_I            R56, R0, 1, LOP3_AND, CTRL_ALU(1) ; t
@@ -3285,11 +3287,12 @@ KERNEL k_hc_down_inj_q8
     S_EXIT              PRED_P0, CTRL_ALU(4)            ; token beyond batch
     S_SHL_I             R58, R1, 2, CTRL_ALU(6)
     S_IADD3_R           R58, R58, R57, RZ, CTRL_ALU(6)  ; row
+    S_IMAD_I            R57, R3, 2, R56, CTRL_ALU(6)    ; 2h + t
     S_ISETP_U32_R       CMP_GE, P1, R58, R55, CTRL_YLD(13)
     S_BRA               .hcdi_inj, PRED_P1, CTRL_ALU(5)
     S_MOV_C0            R6, 0x170, CTRL_ALU(1)          ; y_lo
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
-    S_IMAD_R            R59, R56, R55, R58, CTRL_ALU(6) ; t*hc_lr + row
+    S_IMAD_R            R59, R57, R55, R58, CTRL_ALU(6) ; (2h + t)*hc_lr + row
     S_IMAD_WIDE_U32_I   R6, R59, 4, R6, CTRL_ALU(6)
     S_STG_E             R6, 0, R60, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(4)
@@ -3297,7 +3300,7 @@ KERNEL k_hc_down_inj_q8
     S_MOV_C0            R6, 0x178, CTRL_ALU(1)          ; y_inj
     S_MOV_C0            R7, 0x17c, CTRL_ALU(1)
     S_ISUB_R            R58, R58, R55, CTRL_ALU(6)
-    S_IMAD_I            R59, R56, 4, R58, CTRL_ALU(6)   ; t*4 + (row - hc_lr)
+    S_IMAD_I            R59, R57, 4, R58, CTRL_ALU(6)   ; (2h + t)*4 + (row - hc_lr)
     S_IMAD_WIDE_U32_I   R6, R59, 4, R6, CTRL_ALU(6)
     S_STG_E             R6, 0, R60, CTRL_ALU(6)
     FINISH
@@ -3307,10 +3310,11 @@ KERNEL k_hc_down_inj_q8
 ;    mixed[t, d] = 0.25 * sum_c xn[t, c*2048 + d] * sigmoid(up[c*2048 + d] . silu(lo[t] * inv_hc))
 ;    up: [8192 rows x 256] Q6_K (one 210-byte block per row). Warp w owns d = cta*8 + w and its
 ;    4 stream rows; lane: h = lane>>4, j = lane&15 (same element map as k_gemv_q6k_b2).
-;    grid = (256, 1, 1), block = 256, regs = 120, shmem = 0x400
+;    grid = (256, 1, 1), block = 256, regs = 128, shmem = 0x400
 ;    c0[0x160] u64 w_va   c0[0x168] u64 lo_va [batch, 256] (raw, pre-silu)
 ;    c0[0x170] u64 xn_va [batch, 8192]   c0[0x178] u64 out_va [batch, 2048]
 ;    c0[0x180] u32 dim (2048)   c0[0x184] u32 batch   c0[0x188] f32 inv_hc
+;    c0[0x18c] u32 split (!= 0: lo = lo[0..] + lo[2*256..], the two K halves of hc down)
 ; ============================================================================
 KERNEL k_hc_up_gate_q6k
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -3376,6 +3380,8 @@ KERNEL k_hc_up_gate_q6k
     S_LDG_E_S8          R93, R52, 1290244, CTRL_WR(1, 1)
     S_LDG_E_S8          R94, R52, 1290246, CTRL_WR(1, 1)
     S_LDG_E_U16         R95, R6, 1290448, CTRL_WR(1, 1)
+    S_MOV_C0            R112, 0x18c, CTRL_ALU(6)        ; split
+    S_ISETP_U32_I       CMP_NE, P5, R112, 0, CTRL_YLD(13)
     S_LDG_E_64          R16, R8, 0, CTRL_WR(2, 1)
     S_LDG_E_64          R18, R8, 128, CTRL_WR(2, 1)
     S_LDG_E_64          R20, R8, 256, CTRL_WR(2, 1)
@@ -3384,6 +3390,14 @@ KERNEL k_hc_up_gate_q6k
     S_LDG_E_64          R26, R8, 1152, CTRL_WR(2, 1)
     S_LDG_E_64          R28, R8, 1280, CTRL_WR(2, 1)
     S_LDG_E_64          R30, R8, 1408, CTRL_WR(2, 1)
+    S_LDG_E_64          R32, R8, 2048, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R34, R8, 2176, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R36, R8, 2304, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R38, R8, 2432, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R40, R8, 3072, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R42, R8, 3200, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R44, R8, 3328, CTRL_WR(2, 1), PRED_P5
+    S_LDG_E_64          R46, R8, 3456, CTRL_WR(2, 1), PRED_P5
     S_LDG_E             R56, R12, 0, CTRL_WR(3, 1)
     S_LDG_E             R57, R12, 8192, CTRL_WR(3, 1)
     S_LDG_E             R58, R12, 16384, CTRL_WR(3, 1)
@@ -3400,6 +3414,23 @@ KERNEL k_hc_up_gate_q6k
     S_MOV_I             R101, F32_ZERO, CTRL_ALU(1)
     S_MOV_I             R102, F32_ZERO, CTRL_ALU(1)
     S_MOV_I             R103, F32_ZERO, CTRL_ALU(1)
+    ; lo += lo partial 1 (split hc down)
+    S_FADD_R            R16, R16, R32, CTRL_WAIT(4, 1), PRED_P5
+    S_FADD_R            R17, R17, R33, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R18, R18, R34, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R19, R19, R35, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R20, R20, R36, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R21, R21, R37, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R22, R22, R38, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R23, R23, R39, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R24, R24, R40, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R25, R25, R41, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R26, R26, R42, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R27, R27, R43, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R28, R28, R44, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R29, R29, R45, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R30, R30, R46, CTRL_ALU(1), PRED_P5
+    S_FADD_R            R31, R31, R47, CTRL_ALU(1), PRED_P5
     ; x = silu(lo * inv_hc) for the 16 values this lane uses
     S_FMUL_R            R16, R16, R104, CTRL_WAIT(4, 1)
     S_FMUL_R            R17, R17, R104, CTRL_ALU(1)
