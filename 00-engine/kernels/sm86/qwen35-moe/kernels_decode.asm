@@ -2303,7 +2303,11 @@ RMS256 k_norm_quant256, 1
 ;     c0[0x1a0] u32 T              (batch)
 ;     c0[0x1a4] f32 eps
 ; ============================================================================
-KERNEL k_conv4_l2_fused
+; k_conv4_l2_snap (CONV4_L2_KERNEL name, 1): same as k_conv4_l2_fused, plus it stores the
+;     conv history after token T-2 (T <= 16) to c0[0x1a8] u64 snap_va ([convwidth, 3] f32).
+;     grid as k_conv4_l2_fused, regs = 56
+%macro CONV4_L2_KERNEL 2
+KERNEL %1
     S_S2R               R0,  SR_TID_X,   CTRL_WR(0, 1)
     S_S2R               R1,  SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R34, SR_CTAID_Y, CTRL_WR(2, 1)  ; chunk_idx (0..ceil(T/16)-1)
@@ -2317,6 +2321,10 @@ KERNEL k_conv4_l2_fused
     S_MOV_C0            R40, 0x1a0, CTRL_ALU(1)         ; T (preserved!)
     S_MOV_C0            R14, 0x19c, CTRL_ALU(1)         ; hkey
     S_MOV_C0            R15, 0x1a4, CTRL_ALU(4)         ; eps
+%if %2
+    S_MOV_C0            R42, 0x1a8, CTRL_ALU(1)         ; snap_va
+    S_MOV_C0            R43, 0x1ac, CTRL_ALU(4)
+%endif
 
     S_IMAD_I            R2,  R1, 128, R0, CTRL_WAIT(7, 6) ; ch = cta*128 + tid (wait bars 0..2)
     S_LOP3_I            R3,  R0, 31, LOP3_AND, CTRL_ALU(1) ; lane
@@ -2336,18 +2344,21 @@ KERNEL k_conv4_l2_fused
     S_IMAD_WIDE_U32_I   R4, R2, 4,  R4, CTRL_ALU(1)     ; x_base[0, ch]
     S_IMAD_WIDE_U32_I   R6, R2, 16, R6, CTRL_ALU(1)     ; taps_ptr
     S_IMAD_WIDE_U32_I   R8, R2, 12, R8, CTRL_ALU(6)     ; hist_ptr
+%if %2
+    S_IMAD_WIDE_U32_I   R42, R2, 12, R42, CTRL_ALU(6)   ; snap_ptr
+%endif
 
     ; Issue taps (LDG.E.128 -> R16..19, bar 0)
     S_LDG_E_128         R16, R6, 0, CTRL_WR(0, 1)
 
     ; Load initial 3-token history R20..R22 (bar 1): chunk 0 from hist_va, chunk > 0 from sqkv[b_start-3..b_start-1]!
-    S_BRA               .c4_hist_from_x, PRED_NP2, CTRL_ALU(5)
+    S_BRA               %%c4_hist_from_x, PRED_NP2, CTRL_ALU(5)
     S_LDG_E             R20, R8, 0, CTRL_WR(1, 1)
     S_LDG_E             R21, R8, 4, CTRL_WR(1, 1)
     S_LDG_E             R22, R8, 8, CTRL_WR(1, 1)
-    S_BRA               .c4_hist_issued, PRED_PT, CTRL_ALU(5)
+    S_BRA               %%c4_hist_issued, PRED_PT, CTRL_ALU(5)
 
-.c4_hist_from_x:
+%%c4_hist_from_x:
     ; b_start >= 16 >= 3: read sqkv[b_start-3, b_start-2, b_start-1]
     S_IADD3_I           R32, R39, -3, RZ, CTRL_ALU(6)
     S_IMAD_R            R32, R32, R12, RZ, CTRL_ALU(6)
@@ -2361,13 +2372,13 @@ KERNEL k_conv4_l2_fused
     S_IMAD_R            R32, R39, R12, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R32, 4, R4, CTRL_ALU(2)
 
-.c4_hist_issued:
+%%c4_hist_issued:
     ; Select output buffer & stride (CTA-uniform!): P4 = do_l2 (Q or K head)
     S_SHL_I             R37, R14, 1, CTRL_ALU(6)        ; 2 * hkey
     S_ISETP_U32_R       CMP_LT, P4, R1, R37, CTRL_ALU(1) ; P4 = (cta < 2*hkey)
     S_ISETP_U32_R       CMP_LT, P0, R1, R14, CTRL_YLD(13)
-    S_BRA               .c4_sel_q, PRED_P0, CTRL_ALU(5)
-    S_BRA               .c4_sel_k, PRED_P4, CTRL_ALU(5)
+    S_BRA               %%c4_sel_q, PRED_P0, CTRL_ALU(5)
+    S_BRA               %%c4_sel_k, PRED_P4, CTRL_ALU(5)
 
     ; V head: sv_va + (ch - 2*keywidth)*4, out_stride = valuewidth
     S_MOV_C0            R10, 0x188, CTRL_ALU(1)
@@ -2377,23 +2388,23 @@ KERNEL k_conv4_l2_fused
     S_SHL_I             R38, R38, 1, CTRL_ALU(6)
     S_ISUB_R            R38, R2, R38, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R38, 4, R10, CTRL_ALU(2)
-    S_BRA               .c4_ready, PRED_PT, CTRL_ALU(5)
+    S_BRA               %%c4_ready, PRED_PT, CTRL_ALU(5)
 
-.c4_sel_q:
+%%c4_sel_q:
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R35, 0x194, CTRL_ALU(6)         ; keywidth
     S_IMAD_WIDE_U32_I   R10, R2, 4, R10, CTRL_ALU(2)
-    S_BRA               .c4_ready, PRED_PT, CTRL_ALU(5)
+    S_BRA               %%c4_ready, PRED_PT, CTRL_ALU(5)
 
-.c4_sel_k:
+%%c4_sel_k:
     S_MOV_C0            R10, 0x180, CTRL_ALU(1)
     S_MOV_C0            R11, 0x184, CTRL_ALU(1)
     S_MOV_C0            R35, 0x194, CTRL_ALU(6)         ; keywidth
     S_ISUB_R            R38, R2, R35, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R38, 4, R10, CTRL_ALU(2)
 
-.c4_ready:
+%%c4_ready:
     ; Advance out_ptr by b_start * out_stride * 4
     S_IMAD_R            R32, R39, R35, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R32, 4, R10, CTRL_ALU(1)
@@ -2401,7 +2412,7 @@ KERNEL k_conv4_l2_fused
     S_SHL_I             R36, R36, 2, CTRL_ALU(2)        ; warp * 4 (smem off)
     S_NOP               CTRL_WAIT(3, 1)                 ; wait taps + hist (bar 0+1)
 
-.c4_lp:
+%%c4_lp:
     S_LDG_E             R23, R4, 0, CTRL_WR_RD_WAIT(2, 0, 0, 4)
     S_IMAD_WIDE_U32_I   R4, R12, 4, R4, CTRL_WAIT(1, 1)
     S_FMUL_R            R24, R16, R20, CTRL_ALU(4)
@@ -2410,9 +2421,20 @@ KERNEL k_conv4_l2_fused
     S_FFMA_R            R24, R19, R23, R24, CTRL_WAIT(4, 6) ; wait x_cur (bar 2)
 
     ; Shift history in registers
+%if %2
+    S_MOV_R             R20, R21, CTRL_WAIT(32, 1)      ; wait the previous snapshot store reads
+%else
     S_MOV_R             R20, R21, CTRL_ALU(1)
+%endif
     S_MOV_R             R21, R22, CTRL_ALU(1)
     S_MOV_R             R22, R23, CTRL_ALU(1)
+%if %2
+    ; history after token T-2 (R13 == 2 counts down within the chunk) -> snapshot
+    S_ISETP_U32_I       CMP_EQ, P3, R13, 2, CTRL_YLD(13)
+    S_STG_E             R42, 0, R20, CTRL_RD(5, 1), PRED_P3
+    S_STG_E             R42, 4, R21, CTRL_RD(5, 1), PRED_P3
+    S_STG_E             R42, 8, R22, CTRL_RD(5, 1), PRED_P3
+%endif
 
     ; SiLU(R24)
     S_FMUL_I            R25, R24, F32_NEG_LOG2E, CTRL_ALU(6)
@@ -2422,7 +2444,7 @@ KERNEL k_conv4_l2_fused
     S_FMUL_R            R24, R24, R25, CTRL_WAIT(8, 6)
 
     ; Optional fused head L2-norm (CTA-uniform P4!)
-    S_BRA               .c4_store, PRED_NP4, CTRL_ALU(5)
+    S_BRA               %%c4_store, PRED_NP4, CTRL_ALU(5)
     S_FMUL_R            R26, R24, R24, CTRL_ALU(6)
     %assign _d 16
     %rep 5
@@ -2440,21 +2462,21 @@ KERNEL k_conv4_l2_fused
     S_MUFU              MUFU_RSQ, R26, R26, CTRL_WR(3, 4)
     S_FMUL_R            R24, R24, R26, CTRL_WAIT(8, 6)
 
-.c4_store:
+%%c4_store:
     S_STG_E             R10, 0, R24, CTRL_RD(4, 2)
     S_IADD3_I           R13, R13, -1, RZ, CTRL_ALU(4)
     S_ISETP_U32_I       CMP_NE, P1, R13, 0, CTRL_YLD(13)
     S_IMAD_WIDE_U32_I   R10, R35, 4, R10, CTRL_WAIT(16, 4)
     ; If looping with L2-norm, sync so next iter's STS doesn't race LDS!
-    S_BRA               .c4_end_check, PRED_NP1, CTRL_ALU(5)
-    S_BRA               .c4_lp, PRED_NP4, CTRL_ALU(5)
+    S_BRA               %%c4_end_check, PRED_NP1, CTRL_ALU(5)
+    S_BRA               %%c4_lp, PRED_NP4, CTRL_ALU(5)
     S_BAR_SYNC          CTRL_ALU(6)
-    S_BRA               .c4_lp, PRED_PT, CTRL_ALU(5)
+    S_BRA               %%c4_lp, PRED_PT, CTRL_ALU(5)
 
-.c4_end_check:
+%%c4_end_check:
     ; Only chunk 0 updates conv_state (100% race-free across grid_y chunks!)
     S_EXIT              PRED_NP2, CTRL_ALU(4)
-    S_BRA               .c4_save_hist, PRED_P6, CTRL_ALU(5)
+    S_BRA               %%c4_save_hist, PRED_P6, CTRL_ALU(5)
     ; T > 16: load final 3 tokens sqkv[T-3, T-2, T-1] -> R20..R22!
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
     S_MOV_C0            R5, 0x164, CTRL_ALU(1)
@@ -2467,11 +2489,14 @@ KERNEL k_conv4_l2_fused
     S_IMAD_WIDE_U32_I   R4,  R12, 4, R4, CTRL_WAIT(32, 6)
     S_LDG_E             R22, R4, 0, CTRL_WR(1, 4)
     S_NOP               CTRL_WAIT(2, 1)
-.c4_save_hist:
+%%c4_save_hist:
     S_STG_E             R8, 0, R20, CTRL_ALU(1)
     S_STG_E             R8, 4, R21, CTRL_ALU(1)
     S_STG_E             R8, 8, R22, CTRL_ALU(6)
     FINISH
+%endmacro
+CONV4_L2_KERNEL k_conv4_l2_fused, 0
+CONV4_L2_KERNEL k_conv4_l2_snap, 1
 
 ; ============================================================================
 ; 13. k_delta128_fast
@@ -2492,7 +2517,10 @@ KERNEL k_conv4_l2_fused
 ;     c0[0x1b0] u32 v_stride
 ;     c0[0x1b4] u32 T
 ; ============================================================================
-KERNEL k_delta128_fast
+; k_delta128_snap (DELTA128_KERNEL name, 1): same as k_delta128_fast, plus it stores the
+;     state after token T-2 to c0[0x1b8] u64 snap_va ([Hv, 128, 128] f32). regs = 56
+%macro DELTA128_KERNEL 2
+KERNEL %1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R4,  0x160, CTRL_ALU(1)         ; sq_va
@@ -2534,6 +2562,11 @@ KERNEL k_delta128_fast
     S_IMAD_WIDE_U32_I   R16, R1,  4, R16, CTRL_ALU(1)   ; out_ptr
     S_IMAD_I            R25, R1, 128, R24, CTRL_ALU(6)  ; v_idx*128 + lane*4
     S_IMAD_WIDE_U32_I   R14, R25, 4, R14, CTRL_ALU(6)   ; state_ptr (16B aligned)
+%if %2
+    S_MOV_C0            R44, 0x1b8, CTRL_ALU(1)         ; snap_va
+    S_MOV_C0            R45, 0x1bc, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R44, R25, 4, R44, CTRL_ALU(6)   ; snap_ptr
+%endif
 
     ; Load A[h] -> R22, dt_bias[h] -> R23, and state S[0..3] -> R32..R35 ONCE!
     S_MOV_C0            R26, 0x188, CTRL_ALU(1)         ; acoef_va
@@ -2547,7 +2580,7 @@ KERNEL k_delta128_fast
     S_LDG_E             R23, R28, 0, CTRL_WR(5, 2)      ; dt_bias (bar 5)
     S_ISETP_U32_I       CMP_EQ, P5, R0, 0, CTRL_ALU(2)  ; P5 = (lane == 0)
 
-.d128_lp:
+%%d128_lp:
     ; Issue ALL per-token loads back-to-back with separate barriers (rd_bar=0)!
     S_LDG_E_128         R24, R6,  0, CTRL_WR_RD_WAIT(1, 0, 0, 1) ; k[0..3] (bar 1)
     S_LDG_E_128         R28, R4,  0, CTRL_WR_RD_WAIT(2, 0, 0, 1) ; q[0..3] (bar 2)
@@ -2630,12 +2663,20 @@ KERNEL k_delta128_fast
     S_STG_E             R16, 0, R40, CTRL_RD(0, 2), PRED_P5
     S_IADD3_I           R21, R21, -1, RZ, CTRL_ALU(4)
     S_ISETP_U32_I       CMP_NE, P1, R21, 0, CTRL_YLD(13)
+%if %2
+    ; state after token T-2 (one token left) -> snapshot; the pointer advance below waits its read
+    S_ISETP_U32_I       CMP_EQ, P2, R21, 1, CTRL_YLD(13)
+    S_STG_E_128         R44, 0, R32, CTRL_RD(0, 2), PRED_P2
+%endif
     S_IMAD_WIDE_U32_I   R16, R19, 512, R16, CTRL_WAIT(1, 4)
-    S_BRA               .d128_lp, PRED_P1, CTRL_ALU(5)
+    S_BRA               %%d128_lp, PRED_P1, CTRL_ALU(5)
 
     ; Write updated state S[0..3] back to VRAM ONCE!
     S_STG_E_128         R14, 0, R32, CTRL_ALU(6)
     FINISH
+%endmacro
+DELTA128_KERNEL k_delta128_fast, 0
+DELTA128_KERNEL k_delta128_snap, 1
 
 ; ============================================================================
 ; 14. k_rmsnorm_swiglu_heads

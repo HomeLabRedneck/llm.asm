@@ -1258,6 +1258,8 @@ qwen4_emit_gdn_snap:
     push rbx
     push r12
     push r15
+    cmp qword [batch],2
+    je .gdn_t2
     xor r12d,r12d
 .gdn_b:
     ; 1. k_conv4_l2_fused for single token b = r12
@@ -1356,11 +1358,63 @@ qwen4_emit_gdn_snap:
     inc r12
     cmp r12,[batch]
     jb .gdn_b
+.gdn_done:
     inc dword [cur_gdn_idx]
     pop r15
     pop r12
     pop rbx
     ret
+
+; batch 2: both tokens in one conv4 + one delta128 launch; the _snap kernels store the
+; after-token-0 conv/ssm state into snapshot slot 0 (replaces 4 launches + 2 copies).
+.gdn_t2:
+    mov eax,[cur_gdn_idx]
+    mov rbx,rax                     ; slot 0 index = cur_gdn_idx
+    ARG64_AT 0x00,[sqkv]
+    WEIGHT_VA 0x08,[r13+CONV]
+    ARG64_AT 0x10,[r14]             ; conv_state
+    ARG64_AT 0x18,[sq]
+    ARG64_AT 0x20,[sk]
+    ARG64_AT 0x28,[sv]
+    ARG32_AT 0x30,[convwidth]
+    ARG32_AT 0x34,[keywidth]
+    ARG32_AT 0x38,[valuewidth]
+    ARG32_AT 0x3c,[hkey]
+    mov dword [args+0x40],2
+    ARG32_AT 0x44,[epsilon]
+    mov rax,rbx
+    imul rax,[conv_bytes]
+    add rax,[s_conv_snap]
+    mov [args+0x48],rax
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov rsi,[convwidth]
+    shr rsi,7
+    OP_EX k_conv4_l2_snap,rsi,128,56,1024
+
+    ARG64_AT 0x00,[sq]
+    ARG64_AT 0x08,[sk]
+    ARG64_AT 0x10,[sv]
+    ARG64_AT 0x18,[sa]
+    ARG64_AT 0x20,[sb]
+    WEIGHT_VA 0x28,[r13+ACOEF]
+    WEIGHT_VA 0x30,[r13+DT]
+    ARG64_AT 0x38,[r14+8]           ; ssm_state
+    ARG64_AT 0x40,[sout]
+    ARG32_AT 0x48,[hkey]
+    ARG32_AT 0x4c,[hvalue]
+    ARG32_AT 0x50,[valuewidth]
+    mov dword [args+0x54],2
+    mov rax,rbx
+    imul rax,[ssm_bytes]
+    add rax,[s_ssm_snap]
+    mov [args+0x58],rax
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov rsi,[valuewidth]
+    shr rsi,2
+    OP_EX k_delta128_snap,rsi,128,56,1024
+    jmp .gdn_done
 
 ; ============================================================================
 ; Restore PLE + all GDN conv/ssm + s_mtp_R_last + ple_prev from snapshot slot EDI (0..MTP_K-1).

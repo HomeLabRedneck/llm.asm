@@ -46,7 +46,7 @@ extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
 extern k_delta_gates_precompute,k_delta128_prefill,k_attn_gate_256_prefill
 extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
 extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_moe_gate_up_swiglu_iq4xs_v2,k_moe_gate_up_swiglu_iq4xs_v3,k_hc_down_inj_q8,k_hc_up_gate_q6k,k_hc_write_norm4,k_gemv_q8p_b2_k4096,k_gemv_q8p_b2_k2048,k_gemv_q8p_b2_k512,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
-extern k_gemv_q5k_1w,k_mtp_pack_eh,k_vram_copy_128
+extern k_gemv_q5k_1w,k_mtp_pack_eh,k_vram_copy_128,k_conv4_l2_snap,k_delta128_snap
 extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gemv_q5k_b2_k2048,k_gemv_q5k_b2_k2048p,k_gemv_q6k_b2
 section .rodata
 usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
