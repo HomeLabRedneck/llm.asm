@@ -18,3 +18,11 @@ checkpoints/
 .venv/
 __pycache__/
 *.log
+
+# SM120 port: local working files (profiles, serial captures, notes)
+prof_*.txt
+*_serial.txt
+acc_*.jsonl
+notes/
+PHASE*.md
+IMPROVEMENTS.md
