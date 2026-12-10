@@ -2429,9 +2429,13 @@ emit_one_layer:
     mov dword [k_regs],224
     mov dword [k_shmem],2048
     mov edi,k_flash256_half
-    mov eax,k_flash256_q
     cmp byte [kv_k8v4],0
-    cmovne edi,eax
+    je .fa_flash_launch
+    mov dword [grid_z],1            ; k_flash256_q: one 4-warp CTA, warp = output panel
+    mov dword [k_block_x],128
+    mov dword [k_shmem],12288
+    mov edi,k_flash256_q
+.fa_flash_launch:
     call launch_ex
     jmp .fa_wo
 .fa_simt:
