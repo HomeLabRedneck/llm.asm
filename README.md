@@ -16,7 +16,7 @@ Measured on one RTX 5090 (PCIe 5.0 x8) passed through to a VM with VFIO. No Linu
 | Decode, 40-question set | **417 tok/s median**, 40/40 answers correct |
 | Decode, short prompts | 373–401 tok/s |
 | Context | 1,048,576 tokens |
-| Prefill (prompt read) | 52K tokens in 9.4 s (5,520 tok/s); 122K-token needle answered in ~39 s |
+| Prefill (prompt read) | 52K tokens in 8.9 s (5,810 tok/s); 122K-token needle answered in ~35 s |
 | Long-context needle | passphrase found at 17K, 48K and 122K tokens (3 depths) |
 
 How it got there (same model, same hardware):

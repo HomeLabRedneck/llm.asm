@@ -13,9 +13,9 @@ One row per change that moved a number, from the first Blackwell port to the cur
 | Model | Qwen4-35B-A3B UD-IQ4_XS, MTP with 1 draft token, K8V4 KV cache (INT8 K, INT4 V) |
 | Runtime | zero-OS bare metal (UEFI image, VFIO guest) |
 | Short-prompt decode | 373–401 tok/s |
-| 40-question set median | 416.8 tok/s, 40/40 (419.2 before 1024-token prefill chunks) |
+| 40-question set median | 417.3 tok/s, 40/40 (419.2 before 1024-token prefill chunks) |
 | MTP verify pass (batch 2) | 4052.5 µs, 795 kernel launches |
-| Prefill | 6K tokens 0.69 s · 21K 2.82 s · 52K 9.36 s (5,523 tok/s) · 122K ~39 s |
+| Prefill | 6K tokens 0.68 s · 21K 2.74 s · 52K 8.89 s (5,813 tok/s) · 122K ~35 s |
 | Context | 1,048,576 tokens |
 
 ## Linux-mode port and prefill
@@ -94,6 +94,7 @@ Benchmark: varied natural text at 16 / 64 / 160 KB (6K / 21K / 52K tokens), `max
 | `fc899ea` | `k_flash256_q` as one 4-warp CTA per (head, query tile): each warp loads a quarter of K and Q, partial scores are summed through shared memory, each warp then does its own output panel (was 4 CTAs each recomputing the full Q·K) | 0.91 s | 3.63 s | 11.64 s | ~44 s |
 | `ff9b2dd` | prefill chunk 512 → 1024 tokens; activation slots padded by 68 KB | 0.71 s | 2.91 s | 9.59 s | ~39 s |
 | `f375acb` | main-layer prompt tail on flash attention except the last <16 tokens (was the whole last chunk, up to 1023 tokens, on the exact SIMT kernel) | 0.69 s | 2.82 s | 9.36 s | ~39 s |
+| `35a8516` | `k_flash256_q` packed into 168 registers with a 64 KB shared-memory carve-out: 3 CTAs per SM instead of 2 (worthless at 512-token chunks, 512 CTAs vs 510 slots; at 1024 it is 3 rounds instead of 4) | 0.68 s | 2.74 s | 8.89 s | ~35 s |
 
 Why the MTP change mattered: every flash-attention launch makes one full pass over the KV cache (~3.7 ms at 26K context, plus ~7 µs per query), so running the MTP block in 64-token pieces cost 8 KV passes per chunk. At 52K the MTP block (1 of 41 layers) was ~27% of prefill.
 
@@ -119,7 +120,7 @@ Accuracy gate: a single 122K needle is rounding-sensitive near the model's limit
 
 ## Not done yet
 
-- Prefill: re-profile at 1024-token chunks; flash occupancy may pay now, or 2048-token chunks. Dense GEMMs and MoE gate/up next.
+- Prefill: flash attention is still the largest cost at long context; then the dense GEMMs and MoE gate/up.
 - Decode: the last ~0.5% lost to activation-slot placement.
 - MoE down: deeper prefetch, about 47 µs per round (~0.8%).
 - The hc down/up pair as a single launch: needs a grid-wide barrier, which needs atomics and memory fences in the assembler.
