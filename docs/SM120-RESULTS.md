@@ -13,9 +13,9 @@ One row per change that moved a number, from the first Blackwell port to the cur
 | Model | Qwen4-35B-A3B UD-IQ4_XS, MTP with 1 draft token, K8V4 KV cache (INT8 K, INT4 V) |
 | Runtime | zero-OS bare metal (UEFI image, VFIO guest) |
 | Short-prompt decode | 373–401 tok/s |
-| 40-question set median | 419.2 tok/s, 40/40 |
+| 40-question set median | 417.1 tok/s, 40/40 (419.2 before 1024-token prefill chunks) |
 | MTP verify pass (batch 2) | 4052.5 µs, 795 kernel launches |
-| Prefill | 6K tokens 0.91 s · 21K 3.63 s · 52K 11.64 s (4,441 tok/s) · 122K ~44 s |
+| Prefill | 6K tokens 0.71 s · 21K 2.91 s · 52K 9.59 s (5,391 tok/s) · 122K ~39 s |
 | Context | 1,048,576 tokens |
 
 ## Linux-mode port and prefill
@@ -92,8 +92,11 @@ Benchmark: varied natural text at 16 / 64 / 160 KB (6K / 21K / 52K tokens), `max
 | `db6a2df`, `615bebe` | MTP-block prefill as one 511-pair batch per 512-token chunk instead of 64-token pieces; flash attention on its partial tiles | 0.96 s | 4.25 s | 15.26 s | 66.9 s |
 | `a7f9400` | `k_flash256_q`: K loads double-buffered across two register sets, next tile's first group prefetched | 0.92 s | 3.84 s | 12.93 s | 51.5 s |
 | `fc899ea` | `k_flash256_q` as one 4-warp CTA per (head, query tile): each warp loads a quarter of K and Q, partial scores are summed through shared memory, each warp then does its own output panel (was 4 CTAs each recomputing the full Q·K) | 0.91 s | 3.63 s | 11.64 s | ~44 s |
+| `ff9b2dd` | prefill chunk 512 → 1024 tokens; activation slots padded by 68 KB | 0.71 s | 2.91 s | 9.59 s | ~39 s |
 
 Why the MTP change mattered: every flash-attention launch makes one full pass over the KV cache (~3.7 ms at 26K context, plus ~7 µs per query), so running the MTP block in 64-token pieces cost 8 KV passes per chunk. At 52K the MTP block (1 of 41 layers) was ~27% of prefill.
+
+Why 1024-token chunks mattered: at 512 tokens a flash launch is 512 CTAs (16 heads × 32 query tiles) on 170 SMs, 3.01 per SM, so the last partial wave cost a full round. Raising occupancy could not fix that (3 CTAs/SM = 510 slots for 512 CTAs), which is why four register/occupancy/prefetch experiments measured nothing. 1024 tokens gives ~6 CTAs per SM and halves how often MoE and dense weights are re-read per prompt token. Side effect: the doubled activation slots put the rows decode reads 32 MB apart, which slowed two small decode kernels (verify 4080 → 4120 µs); padding each slot by 68 KB restored 4078 µs. Decode median is 417 vs 419.
 
 Accuracy gate: a single 122K needle is rounding-sensitive near the model's limit (merely reversing the Q·K summation order made one depth fail with the model claiming the prompt was cut off). Changes that alter numerics are judged on 40/40 plus the pass rate over 8 fresh 122K haystacks (4 seeds × 2 depths); the builds above all pass 8/8.
 
@@ -115,7 +118,8 @@ Accuracy gate: a single 122K needle is rounding-sensitive near the model's limit
 
 ## Not done yet
 
-- Prefill: `k_flash256_q` occupancy (224 registers × 128 threads = 2 CTAs per SM, 1.5 waves at a 512-token chunk); then the dense GEMMs and MoE gate/up.
+- Prefill: re-profile at 1024-token chunks; flash occupancy may pay now, or 2048-token chunks. Dense GEMMs and MoE gate/up next.
+- Decode: the last ~0.5% lost to activation-slot placement.
 - MoE down: deeper prefetch, about 47 µs per round (~0.8%).
 - The hc down/up pair as a single launch: needs a grid-wide barrier, which needs atomics and memory fences in the assembler.
 - The restore after a rejected draft is still 77 small copy launches (~34.5 µs per round on average). One multi-region copy launch would remove most of it.
