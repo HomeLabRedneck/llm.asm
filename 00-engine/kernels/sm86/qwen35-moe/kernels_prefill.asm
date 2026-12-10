@@ -2933,6 +2933,9 @@ KERNEL %1
     S_MOV_C0            R10, 0x194, CTRL_ALU(1)               ; nkv
     S_MOV_C0            R11, 0x19c, CTRL_ALU(1)               ; scale
     S_MOV_C0            R3,  0x1a0, CTRL_ALU(1)               ; B
+%if %2 == 1
+    S_MOV_C0            128, 0x1b0, CTRL_ALU(1)              ; b_start (first query of this launch)
+%endif
     S_MOV_I             R15, 1, CTRL_ALU(1)
     S_MOV_I             R116, F32_NEG_BIG, CTRL_ALU(1)
 
@@ -2957,6 +2960,9 @@ KERNEL %1
     S_LOP3_I            R0,  R0, 31, LOP3_AND, CTRL_ALU(6)    ; lane (0..31)
     S_IMAD_I            R1,  R1, 4, R16, CTRL_ALU(6)          ; cta_y*4 + warp
     S_SHL_I             R1,  R1, 2, CTRL_ALU(6)               ; b0 = (cta_y*4 + warp) * 4
+%if %2 == 1
+    S_IADD3_R           R1,  R1, 128, RZ, CTRL_ALU(6)        ; + b_start
+%endif
     S_ISETP_U32_R       CMP_GE, P0, R1, R3, CTRL_YLD(13)      ; warp-uniform exit!
     S_EXIT              PRED_P0, CTRL_ALU(4)
 

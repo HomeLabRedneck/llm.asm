@@ -2418,8 +2418,8 @@ emit_one_layer:
     jz .fa_flash_go
     cmp byte [kv_k8v4],0            ; tails rely on the zeroed future V records (K8V4)
     je .fa_simt
-    cmp byte [mtp_in_prefill],0     ; main-layer tails stay on SIMT (122K needle accuracy)
-    je .fa_simt
+    cmp byte [mtp_in_prefill],0     ; main layers: flash on full tiles, SIMT on the <16 tail
+    je .fa_split
 .fa_flash_go:
     ARG32_AT 0x44,[qwidth]
     ARG32_AT 0x48,[kvwidth]
@@ -2438,7 +2438,44 @@ emit_one_layer:
 .fa_flash_launch:
     call launch_ex
     jmp .fa_wo
+.fa_split:
+    ; Main-layer tail chunk: flash on the B & ~15 full tiles, then the exact SIMT
+    ; kernel only for queries B & ~15 .. B-1 (b_start, args 0x50).
+    cmp qword [batch],16
+    jb .fa_simt
+    ARG32_AT 0x44,[qwidth]
+    ARG32_AT 0x48,[kvwidth]
+    ARG32_AT 0x4c,[position]
+    mov eax,[batch]
+    and eax,~15
+    mov [args+0x40],eax
+    shr eax,4
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    mov dword [k_block_x],128
+    mov dword [k_regs],224
+    mov dword [k_shmem],12288
+    mov rsi,[nhead]
+    mov edi,k_flash256_q
+    call launch_ex
+    mov eax,[batch]
+    mov [args+0x40],eax
+    and eax,~15
+    mov [args+0x50],eax
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov dword [k_block_x],128
+    mov dword [k_regs],136
+    mov dword [k_shmem],1024
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],12288
+    mov rsi,[nhead]
+    mov edi,k_attn_gate_256_prefill_q
+    call launch_ex
+    mov dword [args+0x50],0
+    jmp .fa_wo
 .fa_simt:
+    mov dword [args+0x50],0         ; b_start = 0: the whole batch
     mov edi,k_attn_gate_256_prefill
     mov eax,k_attn_gate_256_prefill_half
     cmp byte [kv_half],0
