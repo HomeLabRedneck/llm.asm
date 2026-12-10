@@ -13,9 +13,9 @@ One row per change that moved a number, from the first Blackwell port to the cur
 | Model | Qwen4-35B-A3B UD-IQ4_XS, MTP with 1 draft token, K8V4 KV cache (INT8 K, INT4 V) |
 | Runtime | zero-OS bare metal (UEFI image, VFIO guest) |
 | Short-prompt decode | 373–401 tok/s |
-| 40-question set median | 417.4 tok/s, 40/40 (419.2 before 1024-token prefill chunks) |
+| 40-question set median | 418.1 tok/s, 40/40 (419.2 before 1024-token prefill chunks) |
 | MTP verify pass (batch 2) | 4052.5 µs, 795 kernel launches |
-| Prefill | 6K tokens 0.60 s · 21K 2.41 s · 52K 7.76 s (6,664 tok/s) · 122K ~31 s |
+| Prefill | 6K tokens 0.57 s · 21K 2.27 s · 52K 7.29 s (7,095 tok/s) · 122K ~30 s |
 | Context | 1,048,576 tokens |
 
 ## Linux-mode port and prefill
@@ -97,6 +97,7 @@ Benchmark: varied natural text at 16 / 64 / 160 KB (6K / 21K / 52K tokens), `max
 | `35a8516` | `k_flash256_q` packed into 168 registers with a 64 KB shared-memory carve-out: 3 CTAs per SM instead of 2 (worthless at 512-token chunks, 512 CTAs vs 510 slots; at 1024 it is 3 rounds instead of 4) | 0.68 s | 2.74 s | 8.89 s | ~35 s |
 | `60e2f27` | prefill chunk 1024 → 2048 tokens (half the weight re-reads again; outputs byte-identical) | 0.60 s | 2.42 s | 7.88 s | ~31 s |
 | `64080a7` | flash partial-score exchange double-buffered: one CTA barrier per 16-key tile instead of two (outputs byte-identical) | 0.60 s | 2.41 s | 7.76 s | ~31 s |
+| `4f834ca` | prefill chunk 2048 → 4096 tokens; MoE bucketing sized for 768 tile descriptors (outputs byte-identical) | 0.57 s | 2.27 s | 7.29 s | ~30 s |
 
 Why the MTP change mattered: every flash-attention launch makes one full pass over the KV cache (~3.7 ms at 26K context, plus ~7 µs per query), so running the MTP block in 64-token pieces cost 8 KV passes per chunk. At 52K the MTP block (1 of 41 layers) was ~27% of prefill.
 
