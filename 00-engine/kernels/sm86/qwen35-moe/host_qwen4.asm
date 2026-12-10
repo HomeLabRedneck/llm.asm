@@ -1649,6 +1649,9 @@ mtp_sync_before_forward:
 ; Reads [mtp_fwd_ids], [mtp_fwd_n], [head_in] (= sR[L-1]).
 ; ============================================================================
 mtp_after_forward:
+%ifdef PROFILE_PF
+    mov dword [pf_tag],PF_TAG
+%endif
     push rbx
     push r12
     push r13
@@ -1735,6 +1738,9 @@ mtp_after_forward:
     mov rax,[s_mtp_R_last]
     mov [head_in],rax
     mov byte [mtp_has_R],1
+%ifdef PROFILE_PF
+    mov dword [pf_tag],0
+%endif
     pop r14
     pop r13
     pop r12

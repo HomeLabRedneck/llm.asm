@@ -254,6 +254,10 @@ launch_ex_go:
     cmp eax,4096
     jae bad_shape
     mov [pm_kid+rax*4],edi
+%ifdef PROFILE_PF
+    mov edx,[pf_tag]
+    add [pm_kid+rax*4],edx
+%endif
 %endif
 %ifdef PROFILE_QMD
     mov rax,[pending]
@@ -652,6 +656,10 @@ flush_graph:
 %ifdef PROFILE_QMD
     call profile_prepare
 %endif
+%ifdef PROFILE_PF
+    call pf_prepare
+    mov rbx,[pending]
+%endif
     dec rbx
     shl rbx,QSLOT_SHIFT
     add rbx,qmd_host
@@ -672,6 +680,9 @@ flush_graph:
     call submit_and_wait
 %ifdef PROFILE_QMD
     call profile_dump
+%endif
+%ifdef PROFILE_PF
+    call pf_collect
 %endif
 .done:
     pop rbx
@@ -815,6 +826,12 @@ run_static_pool:
 %ifdef PROFILE_MTP
     pop rdi
     call pm_collect
+%endif
+%ifdef PROFILE_PF
+    cmp qword [pf_flushes],0
+    je .nopf
+    call pf_dump
+.nopf:
 %endif
     pop rbx
     ret
@@ -1106,6 +1123,209 @@ pm_dump:
     pop r13
     pop r12
     pop rbx
+    ret
+%endif
+
+%ifdef PROFILE_PF
+%ifndef PROFILE_MTP
+%error "PROFILE_PF needs PROFILE_MTP"
+%endif
+PF_TS equ 0x50000
+PF_SLOTS equ 0x16000                    ; 2 x kernel image bytes / 16 (MTP-tagged half)
+PF_TAG equ 0xb0000
+section .bss
+pf_ns: resq PF_SLOTS
+pf_cnt: resq PF_SLOTS
+pf_n: resq 1
+pf_tag: resd 1
+pf_flushes: resq 1
+pf_qmds: resq 1
+pf_busy: resq 1
+pf_gap: resq 1
+pf_toks: resq 1
+pf_last_end: resq 1
+section .data
+pf_s_s: db "PFS ",0
+pf_s_k: db "PFK ",0
+section .text
+; Before a dynamic submit: append the marker and stamp QMDs 0..n-1 (prefill only).
+pf_prepare:
+    mov qword [pf_n],0
+    cmp qword [batch],1
+    jbe .ret
+    cmp qword [pending],4000
+    jae .ret
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rax,[batch]
+    add [pf_toks],rax
+    mov edi,k_profile_marker
+    mov esi,1
+    call launch
+    mov rbx,[pending]
+    dec rbx
+    mov [pf_n],rbx
+    mov rdx,[ctrl]
+    add rdx,PF_TS
+    mov rdi,qmd_host
+    xor ecx,ecx
+.stamp:
+    mov rax,rdx
+    mov [rdi+Q5_RELEASE_SEMAPHORE0_ADDR_LOWER_DW*4],eax
+    shr rax,32
+    Q5_PUT rdi,RELEASE_SEMAPHORE0_ADDR_UPPER,eax
+    and dword [rdi+Q5_REL0_CTRL_DW*4],(~Q5_REL0_MASK) & 0xffffffff
+    or dword [rdi+Q5_REL0_CTRL_DW*4],0x9
+    mov QMD_REL0_PAYLOAD(rdi),rcx
+    add rdx,16
+    add rdi,1<<QSLOT_SHIFT
+    inc ecx
+    cmp rcx,rbx
+    jb .stamp
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+.ret:
+    ret
+
+; After the wait: QMD i's time = end[i] - end[i-1] (the graph runs in order).
+pf_collect:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rbx,[pf_n]
+    cmp rbx,2
+    jb .out
+    mov rsi,[ctrl]
+    add rsi,PF_TS+8
+    mov rax,[rsi]
+    mov rdx,[pf_last_end]
+    test rdx,rdx
+    jz .nogap
+    mov r10,rax
+    sub r10,rdx
+    cmp r10,2000000000                  ; ignore > 2 s (between requests)
+    jae .nogap
+    add [pf_gap],r10
+.nogap:
+    lea rcx,[rbx-1]
+    shl rcx,4
+    mov rdx,[rsi+rcx]
+    mov [pf_last_end],rdx
+    sub rdx,rax
+    add [pf_busy],rdx
+    inc qword [pf_flushes]
+    add [pf_qmds],rbx
+    mov ecx,1
+.acc:
+    mov rax,rcx
+    shl rax,4
+    mov rdx,[rsi+rax]
+    sub rdx,[rsi+rax-16]
+    mov eax,[pm_kid+rcx*4]
+    sub eax,sass_begin
+    shr eax,4
+    cmp eax,PF_SLOTS
+    jae .skip
+    add [pf_ns+rax*8],rdx
+    inc qword [pf_cnt+rax*8]
+.skip:
+    inc ecx
+    cmp rcx,rbx
+    jb .acc
+.out:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+pf_dump:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    PM_STR pf_s_s
+    PM_U64 [pf_flushes]
+    PM_STR pm_s_sp
+    PM_U64 [pf_qmds]
+    PM_STR pm_s_sp
+    PM_U64 [pf_busy]
+    PM_STR pm_s_sp
+    PM_U64 [pf_gap]
+    PM_STR pm_s_sp
+    PM_U64 [pf_toks]
+    PM_STR pm_s_nl
+    xor ebx,ebx
+.l:
+    cmp qword [pf_cnt+rbx*8],0
+    je .n
+    PM_STR pf_s_k
+    mov rax,rbx
+    shl rax,4
+    PM_U64 rax
+    PM_STR pm_s_sp
+    PM_U64 [pf_cnt+rbx*8]
+    PM_STR pm_s_sp
+    PM_U64 [pf_ns+rbx*8]
+    PM_STR pm_s_nl
+    mov qword [pf_cnt+rbx*8],0
+    mov qword [pf_ns+rbx*8],0
+.n:
+    inc ebx
+    cmp ebx,PF_SLOTS
+    jb .l
+    xor eax,eax
+    mov [pf_flushes],rax
+    mov [pf_qmds],rax
+    mov [pf_busy],rax
+    mov [pf_gap],rax
+    mov [pf_toks],rax
+    mov [pf_last_end],rax
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
     ret
 %endif
 
