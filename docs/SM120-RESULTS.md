@@ -15,7 +15,7 @@ One row per change that moved a number, from the first Blackwell port to the cur
 | Short-prompt decode | 373–401 tok/s |
 | 40-question set median | 419.2 tok/s, 40/40 |
 | MTP verify pass (batch 2) | 4052.5 µs, 795 kernel launches |
-| Prefill | 6K tokens 0.92 s · 21K 3.84 s · 52K 12.93 s (3,997 tok/s) · 122K 51.5 s |
+| Prefill | 6K tokens 0.91 s · 21K 3.63 s · 52K 11.64 s (4,441 tok/s) · 122K ~44 s |
 | Context | 1,048,576 tokens |
 
 ## Linux-mode port and prefill
@@ -83,7 +83,7 @@ The biggest lesson: kernels within ~1.5 µs of their floor still pay a whole lau
 
 ## Bare metal: prefill
 
-Benchmark: varied natural text at 16 / 64 / 160 KB (6K / 21K / 52K tokens), `max_tokens` 16, client wall time; plus a needle-in-a-haystack prompt of 122K tokens with the passphrase at depth 0.2, 0.5 and 0.8. Every row keeps the 40-question set at 40/40 with byte-identical outputs and decode at ~419 tok/s.
+Benchmark: varied natural text at 16 / 64 / 160 KB (6K / 21K / 52K tokens), `max_tokens` 16, client wall time; plus a needle-in-a-haystack prompt of 122K tokens with the passphrase at depth 0.2, 0.5 and 0.8. Every row keeps the 40-question set at 40/40 and decode at ~419 tok/s; outputs are byte-identical up to the 4-warp row, which changes the Q·K summation order.
 
 | Commit | Change | 6K | 21K | 52K | 122K needle |
 |---|---|---|---|---|---|
@@ -91,10 +91,11 @@ Benchmark: varied natural text at 16 / 64 / 160 KB (6K / 21K / 52K tokens), `max
 | `7106275` | `PROFILE_PF`: per-kernel prefill profiler (`QFLAGS="-DPROFILE_MTP -DPROFILE_PF"`) | – | – | – | – |
 | `db6a2df`, `615bebe` | MTP-block prefill as one 511-pair batch per 512-token chunk instead of 64-token pieces; flash attention on its partial tiles | 0.96 s | 4.25 s | 15.26 s | 66.9 s |
 | `a7f9400` | `k_flash256_q`: K loads double-buffered across two register sets, next tile's first group prefetched | 0.92 s | 3.84 s | 12.93 s | 51.5 s |
+| `fc899ea` | `k_flash256_q` as one 4-warp CTA per (head, query tile): each warp loads a quarter of K and Q, partial scores are summed through shared memory, each warp then does its own output panel (was 4 CTAs each recomputing the full Q·K) | 0.91 s | 3.63 s | 11.64 s | ~44 s |
 
 Why the MTP change mattered: every flash-attention launch makes one full pass over the KV cache (~3.7 ms at 26K context, plus ~7 µs per query), so running the MTP block in 64-token pieces cost 8 KV passes per chunk. At 52K the MTP block (1 of 41 layers) was ~27% of prefill.
 
-Lesson: the 40-question set did not catch an attention accuracy loss that the 122K needle did (next table). Prefill changes are now checked on the needle at three depths.
+Accuracy gate: a single 122K needle is rounding-sensitive near the model's limit (merely reversing the Q·K summation order made one depth fail with the model claiming the prompt was cut off). Changes that alter numerics are judged on 40/40 plus the pass rate over 8 fresh 122K haystacks (4 seeds × 2 depths); the builds above all pass 8/8.
 
 ## Tried and dropped
 
@@ -114,7 +115,7 @@ Lesson: the 40-question set did not catch an attention accuracy loss that the 12
 
 ## Not done yet
 
-- Prefill: `k_flash256_q` is still ~45% of a 52K prompt. Its 4 output panels each recompute the full Q·K; one 4-warp CTA that shares Q·K is in progress.
+- Prefill: `k_flash256_q` occupancy (224 registers × 128 threads = 2 CTAs per SM, 1.5 waves at a 512-token chunk); then the dense GEMMs and MoE gate/up.
 - MoE down: deeper prefetch, about 47 µs per round (~0.8%).
 - The hc down/up pair as a single launch: needs a grid-wide barrier, which needs atomics and memory fences in the assembler.
 - The restore after a rejected draft is still 77 small copy launches (~34.5 µs per round on average). One multi-region copy launch would remove most of it.
