@@ -459,7 +459,7 @@ qwen4_alloc:
     %macro Q4_SLOT 2
         mov rax,%2
         imul rax,CHUNK*4
-        add rax,255
+        add rax,255+0x11000         ; +68 KB: slot bases off the power-of-two stride
         and rax,~255
         mov [%1],r12
         add r12,rax
