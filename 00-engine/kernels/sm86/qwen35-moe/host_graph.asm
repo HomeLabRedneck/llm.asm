@@ -105,6 +105,7 @@ kv_at: resq 1
 rope_freq: resd 256
 alignb 64
 rope_host: resd CHUNK*256
+kv_zero_va: resq 1
 section .text
 bad_shape:
     lea rdi,[state_err]
@@ -669,6 +670,14 @@ graph_alloc:
     mov esi,2|16                    ; BAR-mapped WC VRAM for fast GPU RoPE reads + NT burst writes
     call alloc_checked
     mov [rope_va],rax
+    mov edi,65536
+    mov esi,2|16                    ; BAR-mapped: zeroed by the CPU, read by tail copies
+    call alloc_checked
+    mov [kv_zero_va],rax
+    mov rdi,rax
+    xor eax,eax
+    mov ecx,8192
+    rep stosq
     xor r12d,r12d
     lea r13,[layers]
     lea r14,[state_ptrs]
@@ -2336,6 +2345,34 @@ emit_one_layer:
     OP_EX k_kv_quant_k8v4,[nkv],32,72,1024
 .fa_kv_stored:
 
+    ; Flash prefill tail (batch % 16 != 0, aligned position): zero the V records of
+    ; the future slots the last query tile reaches, so masked P = 0 never meets NaN.
+    cmp qword [hdim],256
+    jne .fa_tail_ok
+    cmp byte [kv_k8v4],0
+    je .fa_tail_ok
+    mov rax,[batch]
+    cmp rax,16
+    jb .fa_tail_ok
+    test eax,15
+    jz .fa_tail_ok
+    test dword [position],15
+    jnz .fa_tail_ok
+    mov rcx,rax
+    add rcx,[position]              ; first future slot
+    mov edx,[nkv]
+    imul edx,edx,144                ; V token record bytes (multiple of 16)
+    imul rcx,rdx
+    mov rdi,[r14+8]
+    add rdi,rcx
+    neg eax
+    and eax,15                      ; future slots in the tile
+    imul eax,edx
+    shr eax,2
+    mov edx,eax                     ; n_f32
+    mov rsi,[kv_zero_va]
+    call emit_vram_copy
+.fa_tail_ok:
     ; 4-Warp FlashDecoding (decode) OR 4-Query Shared-KV Prefill (batch >= 16, hdim == 256)
     ARG64_AT 0x00,[sq]
     ARG64_AT 0x08,[r14]             ; k_cache
@@ -2373,9 +2410,13 @@ emit_one_layer:
     je .fa_simt
 .fa_flash_ok:
     mov eax,[position]
-    or eax,[batch]
     test eax,15
     jnz .fa_simt
+    test dword [batch],15
+    jz .fa_flash_go
+    cmp byte [kv_k8v4],0            ; tails rely on the zeroed future V records (K8V4)
+    je .fa_simt
+.fa_flash_go:
     ARG32_AT 0x44,[qwidth]
     ARG32_AT 0x48,[kvwidth]
     ARG32_AT 0x4c,[position]

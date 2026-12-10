@@ -46,7 +46,7 @@ q4_mtp_hcu:     db 'blk.40.nextn.hc_head_up.weight',0
 %ifndef MTP_K
 %define MTP_K 1
 %endif
-%define MTP_CHUNK 64
+%define MTP_CHUNK 512
 
 section .bss
 alignb 8
