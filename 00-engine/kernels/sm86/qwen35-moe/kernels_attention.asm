@@ -534,6 +534,8 @@ KERNEL k_flash256_q
     S_FADD_R 53, 53, 77, CTRL_ALU(1)
     S_FADD_R 54, 54, 78, CTRL_ALU(1)
     S_FADD_R 55, 55, 79, CTRL_ALU(1)
+    S_LOP3_I 20, 20, 4096, LOP3_XOR, CTRL_ALU(1)     ; flip partial buffer (8 KB <-> 12 KB)
+    S_LOP3_I 21, 21, 4096, LOP3_XOR, CTRL_ALU(1)
     S_NOP CTRL_ALU(4)
     S_FMUL_R R48, R48, 160, CTRL_ALU(1)
     S_FMUL_R R49, R49, 161, CTRL_ALU(1)
@@ -598,7 +600,6 @@ KERNEL k_flash256_q
     S_F32_TO_F16_PACK R57, R51, R50, CTRL_ALU(1)
     S_F32_TO_F16_PACK R58, R53, R52, CTRL_ALU(1)
     S_F32_TO_F16_PACK R59, R55, R54, CTRL_ALU(6)
-    S_BAR_SYNC CTRL_ALU(6)
     %assign _i 0
     %rep 4
         S_LDSM_16_MT88_4 (64+4*_i), R31, (_i*32), CTRL_WR(_i, 1)
