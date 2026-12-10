@@ -610,7 +610,7 @@ graph_alloc:
     mov [s_exp_cnt],r12
     add r12,4096
     mov [s_exp_off],r12
-    add r12,10240                   ; offsets plus up to 512 four-word tile descriptors
+    add r12,2048+768*16             ; offsets plus up to 768 four-word tile descriptors (CHUNK*topk/64 + experts)
     ; Deterministic routed MoE prefill output buffer: [CHUNK * topk * dim] f32 (only if MoE!)
     mov [s_moe_out],r12
     cmp qword [experts],0
