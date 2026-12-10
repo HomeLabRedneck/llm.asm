@@ -2351,6 +2351,8 @@ emit_one_layer:
     jne .fa_tail_ok
     cmp byte [kv_k8v4],0
     je .fa_tail_ok
+    cmp byte [mtp_in_prefill],0
+    je .fa_tail_ok
     mov rax,[batch]
     cmp rax,16
     jb .fa_tail_ok
@@ -2415,6 +2417,8 @@ emit_one_layer:
     test dword [batch],15
     jz .fa_flash_go
     cmp byte [kv_k8v4],0            ; tails rely on the zeroed future V records (K8V4)
+    je .fa_simt
+    cmp byte [mtp_in_prefill],0     ; main-layer tails stay on SIMT (122K needle accuracy)
     je .fa_simt
 .fa_flash_go:
     ARG32_AT 0x44,[qwidth]

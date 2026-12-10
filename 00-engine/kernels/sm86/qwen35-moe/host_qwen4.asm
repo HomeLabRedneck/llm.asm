@@ -74,6 +74,8 @@ ple_prev_snap:  resd 8
 mtp_draft_rounds: resq 1
 mtp_draft_acc:  resq 1
 s_mtp_eh:       resq 1
+mtp_in_prefill: resb 1
+alignb 8
 s_mtp_R_last:   resq 1
 s_mtp_R_next:   resq 1
 s_mtp_R_save:   resq 1
@@ -1649,6 +1651,7 @@ mtp_sync_before_forward:
 ; Reads [mtp_fwd_ids], [mtp_fwd_n], [head_in] (= sR[L-1]).
 ; ============================================================================
 mtp_after_forward:
+    mov byte [mtp_in_prefill],1
 %ifdef PROFILE_PF
     mov dword [pf_tag],PF_TAG
 %endif
@@ -1738,6 +1741,7 @@ mtp_after_forward:
     mov rax,[s_mtp_R_last]
     mov [head_in],rax
     mov byte [mtp_has_R],1
+    mov byte [mtp_in_prefill],0
 %ifdef PROFILE_PF
     mov dword [pf_tag],0
 %endif
