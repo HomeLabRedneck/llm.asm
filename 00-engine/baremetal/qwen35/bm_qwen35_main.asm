@@ -11,7 +11,7 @@
 bits 64
 default rel
 
-%define CHUNK 1024
+%define CHUNK 2048
 %define BAREMETAL_BRIDGE 1
 %include "nvrm_consts.inc"
 

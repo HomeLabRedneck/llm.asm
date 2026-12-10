@@ -1,6 +1,6 @@
 bits 64
 default rel
-%define CHUNK 1024
+%define CHUNK 2048
 %include "nvrm_consts.inc"
 extern gpu_init,gpu_alloc,gpu_fill_qmd_base,gpu_submit_compute,gpu_wait_u64,gpu_dma_copy
 extern sys_openat_ro,sys_close,sys_fstat,sys_mmap_file,sys_write_all
