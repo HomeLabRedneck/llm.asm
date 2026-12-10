@@ -2434,6 +2434,8 @@ emit_one_layer:
     mov dword [grid_z],1            ; k_flash256_q: one 4-warp CTA, warp = output panel
     mov dword [k_block_x],128
     mov dword [k_shmem],12288
+    mov dword [k_regs],168          ; max R164 + 2 reserved -> 3 CTAs per SM
+    mov dword [k_smem_cfg],17       ; 64 KB carve-out: 3 x 12 KB CTAs
     mov edi,k_flash256_q
 .fa_flash_launch:
     call launch_ex
@@ -2453,8 +2455,9 @@ emit_one_layer:
     mov [grid_y],eax
     mov dword [grid_z],1
     mov dword [k_block_x],128
-    mov dword [k_regs],224
+    mov dword [k_regs],168
     mov dword [k_shmem],12288
+    mov dword [k_smem_cfg],17
     mov rsi,[nhead]
     mov edi,k_flash256_q
     call launch_ex

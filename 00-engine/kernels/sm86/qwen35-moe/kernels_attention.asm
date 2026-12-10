@@ -258,6 +258,7 @@ KERNEL k_flash256_half
 ; V: lane (token lane>>1, half lane&1) expands 32 channels (one scale group)
 ; to FP16 into the same [16 tok][64 ch] shared tile k_flash256_half uses.
 KERNEL k_flash256_q
+    ; register compaction: max R164 (k_regs 168, 3 CTAs per SM)
     S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -266,8 +267,8 @@ KERNEL k_flash256_q
     S_MOV_C0 R11, 0x164, CTRL_ALU(1)
     S_MOV_C0 R14, 0x168, CTRL_ALU(1)
     S_MOV_C0 R15, 0x16c, CTRL_ALU(1)
-    S_MOV_C0 192, 0x168, CTRL_ALU(1)
-    S_MOV_C0 193, 0x16c, CTRL_ALU(1)
+    S_MOV_C0 144, 0x168, CTRL_ALU(1)
+    S_MOV_C0 145, 0x16c, CTRL_ALU(1)
     S_MOV_C0 R80, 0x170, CTRL_ALU(1)
     S_MOV_C0 R81, 0x174, CTRL_ALU(1)
     S_MOV_C0 R82, 0x170, CTRL_ALU(1)
@@ -282,10 +283,10 @@ KERNEL k_flash256_q
     S_MOV_C0 R9, 0x198, CTRL_ALU(4)     ; log2 GQA group size
     S_IMAD_I R7, R18, 260, RZ, CTRL_ALU(1)      ; K token bytes
     S_IMAD_I R19, R18, 144, RZ, CTRL_ALU(1)     ; V token bytes
-    S_MOV_I 200, 0x64646464, CTRL_ALU(1)
-    S_MOV_I 201, 0xe480e480, CTRL_ALU(1)       ; -1152.0 x2
-    S_MOV_I 203, 0x2c003c00, CTRL_ALU(1)       ; {1, 1/16}
-    S_MOV_I 204, 0xd480e408, CTRL_ALU(1)       ; {-1032, -72}
+    S_MOV_I 84, 0x64646464, CTRL_ALU(1)
+    S_MOV_I 85, 0xe480e480, CTRL_ALU(1)       ; -1152.0 x2
+    S_MOV_I 86, 0x2c003c00, CTRL_ALU(1)       ; {1, 1/16}
+    S_MOV_I 87, 0xd480e408, CTRL_ALU(1)       ; {-1032, -72}
     S_LOP3_I R0, R0, 31, LOP3_AND, CTRL_WAIT(15, 1)   ; lane
     S_SHF_R_U32_I R3, R3, 5, CTRL_ALU(6)              ; warp = output panel
     S_SHF_R_U32_I R4, R0, 2, CTRL_ALU(1)
@@ -328,11 +329,11 @@ KERNEL k_flash256_q
     ; K scales for tokens 2c, 2c+1, 2c+8, 2c+9: k + t*KT + nkv*256 + kh*4
     S_SHL_I R33, R8, 2, CTRL_ALU(6)
     S_IMAD_I R33, R18, 256, R33, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I 192, R33, 1, 192, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_R 192, R5, R7, 192, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I 194, R7, 1, 192, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I 196, R7, 8, 192, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I 198, R7, 9, 192, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I 144, R33, 1, 144, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R 144, R5, R7, 144, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I 146, R7, 1, 144, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I 148, R7, 8, 144, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I 150, R7, 9, 144, CTRL_ALU(1)
     ; V: token r = lane>>1, half h = lane&1, panel z = R3>>6
     S_SHF_R_U32_I R34, R0, 1, CTRL_ALU(1)       ; r
     S_LOP3_I R35, R0, 1, LOP3_AND, CTRL_ALU(1)  ; h
@@ -358,9 +359,9 @@ KERNEL k_flash256_q
     S_IMAD_I R33, R3, 32, RZ, CTRL_ALU(6)             ; 2 KB per warp
     S_IADD3_R R30, R30, R33, RZ, CTRL_ALU(1)
     S_IADD3_R R31, R31, R33, RZ, CTRL_ALU(1)
-    S_IMAD_I 113, R0, 32, RZ, CTRL_ALU(6)             ; partials: 8 KB + 1 KB w + 32 lane
-    S_IADD3_I 113, 113, 8192, RZ, CTRL_ALU(6)
-    S_IMAD_I 112, R3, 16, 113, CTRL_ALU(6)
+    S_IMAD_I 21, R0, 32, RZ, CTRL_ALU(6)             ; partials: 8 KB + 1 KB w + 32 lane
+    S_IADD3_I 21, 21, 8192, RZ, CTRL_ALU(6)
+    S_IMAD_I 20, R3, 16, 21, CTRL_ALU(6)
     ; Each lane owns channels 4c..4c+3 of every 16-channel chunk, rows g and g+8.
     S_IMAD_WIDE_U32_I R10, R3, 4, R10, CTRL_ALU(1)    ; + 256w
     S_IMAD_WIDE_U32_I R12, R3, 4, R12, CTRL_ALU(6)
@@ -387,26 +388,26 @@ KERNEL k_flash256_q
     S_MOV_I R43, 0, CTRL_ALU(1)
     %assign _i 0
     %rep 32
-        S_MOV_I (160+_i), 0, CTRL_ALU(1)
+        S_MOV_I (112+_i), 0, CTRL_ALU(1)
         %assign _i _i+1
     %endrep
-    S_LDG_E 84, R14, 0, CTRL_WR(0, 1)
-    S_LDG_E 85, R16, 0, CTRL_WR(0, 1)
-    S_LDG_E 86, R14, 16, CTRL_WR(0, 1)
-    S_LDG_E 87, R16, 16, CTRL_WR(0, 1)
-    S_LDG_E 88, R14, 32, CTRL_WR(0, 1)
-    S_LDG_E 210, R16, 32, CTRL_WR(0, 1)
-    S_LDG_E 211, R14, 48, CTRL_WR(0, 1)
-    S_LDG_E 220, R16, 48, CTRL_WR(0, 1)
+    S_LDG_E 60, R14, 0, CTRL_WR(0, 1)
+    S_LDG_E 61, R16, 0, CTRL_WR(0, 1)
+    S_LDG_E 62, R14, 16, CTRL_WR(0, 1)
+    S_LDG_E 63, R16, 16, CTRL_WR(0, 1)
+    S_LDG_E 92, R14, 32, CTRL_WR(0, 1)
+    S_LDG_E 93, R16, 32, CTRL_WR(0, 1)
+    S_LDG_E 94, R14, 48, CTRL_WR(0, 1)
+    S_LDG_E 95, R16, 48, CTRL_WR(0, 1)
 .tile:
     ; V words, V group scale and the four K scales arrive on SB4.
-    S_LDG_E_128 212, R80, 0, CTRL_WR(4, 1)
-    S_LDG_E_128 216, R80, 16, CTRL_WR(4, 1)
-    S_LDG_E_U16 209, R82, 0, CTRL_WR(4, 1)
-    S_LDG_E 205, 192, 0, CTRL_WR(4, 1)
-    S_LDG_E 206, 194, 0, CTRL_WR(4, 1)
-    S_LDG_E 207, 196, 0, CTRL_WR(4, 1)
-    S_LDG_E 208, 198, 0, CTRL_WR(4, 1)
+    S_LDG_E_128 152, R80, 0, CTRL_WR(4, 1)
+    S_LDG_E_128 156, R80, 16, CTRL_WR(4, 1)
+    S_LDG_E_U16 164, R82, 0, CTRL_WR(4, 1)
+    S_LDG_E 160, 144, 0, CTRL_WR(4, 1)
+    S_LDG_E 161, 146, 0, CTRL_WR(4, 1)
+    S_LDG_E 162, 148, 0, CTRL_WR(4, 1)
+    S_LDG_E 163, 150, 0, CTRL_WR(4, 1)
     %assign _i 0
     %rep 8
         S_MOV_I (48+_i), 0, CTRL_ALU(1)
@@ -415,38 +416,38 @@ KERNEL k_flash256_q
     ; 4-warp CTA: warp w owns K group w (channels 64w..64w+63) in R84-R88, R210, R211, R220 (SB0),
     ; prefetched by the previous tile; partial scores are summed through shared memory.
     ; biased u8 -> (0x64 << 8 | u8) half pairs -> exact q
-    S_PRMT_I 64, 84, 0x4140, 200, CTRL_WAIT(1, 1)
-    S_PRMT_I 65, 84, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 66, 85, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 67, 85, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 68, 86, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 69, 86, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 70, 87, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 71, 87, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 72, 88, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 73, 88, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 74, 210, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 75, 210, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 76, 211, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 77, 211, 0x4342, 200, CTRL_ALU(1)
-    S_PRMT_I 78, 220, 0x4140, 200, CTRL_ALU(1)
-    S_PRMT_I 79, 220, 0x4342, 200, CTRL_ALU(1)
-    S_HADD2_R 64, 64, 201, CTRL_ALU(1)
-    S_HADD2_R 65, 65, 201, CTRL_ALU(1)
-    S_HADD2_R 66, 66, 201, CTRL_ALU(1)
-    S_HADD2_R 67, 67, 201, CTRL_ALU(1)
-    S_HADD2_R 68, 68, 201, CTRL_ALU(1)
-    S_HADD2_R 69, 69, 201, CTRL_ALU(1)
-    S_HADD2_R 70, 70, 201, CTRL_ALU(1)
-    S_HADD2_R 71, 71, 201, CTRL_ALU(1)
-    S_HADD2_R 72, 72, 201, CTRL_ALU(1)
-    S_HADD2_R 73, 73, 201, CTRL_ALU(1)
-    S_HADD2_R 74, 74, 201, CTRL_ALU(1)
-    S_HADD2_R 75, 75, 201, CTRL_ALU(1)
-    S_HADD2_R 76, 76, 201, CTRL_ALU(1)
-    S_HADD2_R 77, 77, 201, CTRL_ALU(1)
-    S_HADD2_R 78, 78, 201, CTRL_ALU(1)
-    S_HADD2_R 79, 79, 201, CTRL_ALU(1)
+    S_PRMT_I 64, 60, 0x4140, 84, CTRL_WAIT(1, 1)
+    S_PRMT_I 65, 60, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 66, 61, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 67, 61, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 68, 62, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 69, 62, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 70, 63, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 71, 63, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 72, 92, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 73, 92, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 74, 93, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 75, 93, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 76, 94, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 77, 94, 0x4342, 84, CTRL_ALU(1)
+    S_PRMT_I 78, 95, 0x4140, 84, CTRL_ALU(1)
+    S_PRMT_I 79, 95, 0x4342, 84, CTRL_ALU(1)
+    S_HADD2_R 64, 64, 85, CTRL_ALU(1)
+    S_HADD2_R 65, 65, 85, CTRL_ALU(1)
+    S_HADD2_R 66, 66, 85, CTRL_ALU(1)
+    S_HADD2_R 67, 67, 85, CTRL_ALU(1)
+    S_HADD2_R 68, 68, 85, CTRL_ALU(1)
+    S_HADD2_R 69, 69, 85, CTRL_ALU(1)
+    S_HADD2_R 70, 70, 85, CTRL_ALU(1)
+    S_HADD2_R 71, 71, 85, CTRL_ALU(1)
+    S_HADD2_R 72, 72, 85, CTRL_ALU(1)
+    S_HADD2_R 73, 73, 85, CTRL_ALU(1)
+    S_HADD2_R 74, 74, 85, CTRL_ALU(1)
+    S_HADD2_R 75, 75, 85, CTRL_ALU(1)
+    S_HADD2_R 76, 76, 85, CTRL_ALU(1)
+    S_HADD2_R 77, 77, 85, CTRL_ALU(1)
+    S_HADD2_R 78, 78, 85, CTRL_ALU(1)
+    S_HADD2_R 79, 79, 85, CTRL_ALU(1)
     S_NOP CTRL_ALU(5)
     S_HMMA_16816_F32 R48, 96, 64, R48, CTRL_ALU(4)
     S_HMMA_16816_F32 R52, 96, 66, R52, CTRL_ALU(4)
@@ -458,15 +459,15 @@ KERNEL k_flash256_q
     S_HMMA_16816_F32 R52, 108, 78, R52, CTRL_ALU(4)
     ; V: expand 8 words (32 channels of one scale group) into four FP16 quads.
     S_NOP CTRL_WAIT(16, 1)
-    S_PRMT_I 209, 209, 0x1010, RZ, CTRL_ALU(1)    ; {s, s}
+    S_PRMT_I 164, 164, 0x1010, RZ, CTRL_ALU(1)    ; {s, s}
     %assign _j 0
     %rep 4
-        S_FMUL_I (205+_j), (205+_j), 0x3d800000, CTRL_ALU(1)
+        S_FMUL_I (160+_j), (160+_j), 0x3d800000, CTRL_ALU(1)
         %assign _j _j+1
     %endrep
     %assign _j 0
     %rep 8
-        S_SHF_R_U32_2R (212+_j), (212+_j), 16, (212+_j), CTRL_ALU(1), PRED_P3
+        S_SHF_R_U32_2R (152+_j), (152+_j), 16, (152+_j), CTRL_ALU(1), PRED_P3
         %assign _j _j+1
     %endrep
     %assign _j 0
@@ -481,14 +482,14 @@ KERNEL k_flash256_q
             %assign _q 92
         %endif
         %assign _d (_q + 2*(_j&1))
-        S_PRMT_I _d, (212+_j), 0x4040, 200, CTRL_ALU(1)
-        S_PRMT_I (_d+1), (212+_j), 0x4141, 200, CTRL_ALU(4)
+        S_PRMT_I _d, (152+_j), 0x4040, 84, CTRL_ALU(1)
+        S_PRMT_I (_d+1), (152+_j), 0x4141, 84, CTRL_ALU(4)
         S_LOP3_I _d, _d, 0xfff0ff0f, LOP3_AND, CTRL_ALU(1)
         S_LOP3_I (_d+1), (_d+1), 0xfff0ff0f, LOP3_AND, CTRL_ALU(4)
-        S_HFMA2_R _d, _d, 203, 204, CTRL_ALU(1)
-        S_HFMA2_R (_d+1), (_d+1), 203, 204, CTRL_ALU(4)
-        S_HMUL2_R _d, _d, 209, CTRL_ALU(1)
-        S_HMUL2_R (_d+1), (_d+1), 209, CTRL_ALU(1)
+        S_HFMA2_R _d, _d, 86, 87, CTRL_ALU(1)
+        S_HFMA2_R (_d+1), (_d+1), 86, 87, CTRL_ALU(4)
+        S_HMUL2_R _d, _d, 164, CTRL_ALU(1)
+        S_HMUL2_R (_d+1), (_d+1), 164, CTRL_ALU(1)
         %assign _j _j+1
     %endrep
     S_NOP CTRL_ALU(4)
@@ -498,50 +499,50 @@ KERNEL k_flash256_q
     S_STS_128 R30, 48, R92, CTRL_RD(4, 1)
     S_ISETP_U32_R CMP_EQ, P4, R38, R39, CTRL_YLD(13)
     S_NOP CTRL_WAIT_YLD(16, 12)
-    S_STS_128 112, 0, R48, CTRL_ALU(1)
-    S_STS_128 112, 16, R52, CTRL_ALU(1)
+    S_STS_128 20, 0, R48, CTRL_ALU(1)
+    S_STS_128 20, 16, R52, CTRL_ALU(1)
     S_BAR_SYNC CTRL_ALU(6)
-    S_LDS_128 R48, 113, 0, CTRL_WR(0, 1)
-    S_LDS_128 R52, 113, 16, CTRL_WR(0, 1)
-    S_LDS_128 116, 113, 1024, CTRL_WR(1, 1)
-    S_LDS_128 120, 113, 1040, CTRL_WR(1, 1)
-    S_LDS_128 124, 113, 2048, CTRL_WR(2, 1)
-    S_LDS_128 128, 113, 2064, CTRL_WR(2, 1)
-    S_LDS_128 132, 113, 3072, CTRL_WR(3, 1)
-    S_LDS_128 136, 113, 3088, CTRL_WR(3, 1)
-    S_FADD_R 48, 48, 116, CTRL_WAIT(3, 1)
-    S_FADD_R 49, 49, 117, CTRL_ALU(1)
-    S_FADD_R 50, 50, 118, CTRL_ALU(1)
-    S_FADD_R 51, 51, 119, CTRL_ALU(1)
-    S_FADD_R 52, 52, 120, CTRL_ALU(1)
-    S_FADD_R 53, 53, 121, CTRL_ALU(1)
-    S_FADD_R 54, 54, 122, CTRL_ALU(1)
-    S_FADD_R 55, 55, 123, CTRL_ALU(1)
-    S_FADD_R 48, 48, 124, CTRL_WAIT(4, 1)
-    S_FADD_R 49, 49, 125, CTRL_ALU(1)
-    S_FADD_R 50, 50, 126, CTRL_ALU(1)
-    S_FADD_R 51, 51, 127, CTRL_ALU(1)
-    S_FADD_R 52, 52, 128, CTRL_ALU(1)
-    S_FADD_R 53, 53, 129, CTRL_ALU(1)
-    S_FADD_R 54, 54, 130, CTRL_ALU(1)
-    S_FADD_R 55, 55, 131, CTRL_ALU(1)
-    S_FADD_R 48, 48, 132, CTRL_WAIT(8, 1)
-    S_FADD_R 49, 49, 133, CTRL_ALU(1)
-    S_FADD_R 50, 50, 134, CTRL_ALU(1)
-    S_FADD_R 51, 51, 135, CTRL_ALU(1)
-    S_FADD_R 52, 52, 136, CTRL_ALU(1)
-    S_FADD_R 53, 53, 137, CTRL_ALU(1)
-    S_FADD_R 54, 54, 138, CTRL_ALU(1)
-    S_FADD_R 55, 55, 139, CTRL_ALU(1)
+    S_LDS_128 R48, 21, 0, CTRL_WR(0, 1)
+    S_LDS_128 R52, 21, 16, CTRL_WR(0, 1)
+    S_LDS_128 56, 21, 1024, CTRL_WR(1, 1)
+    S_LDS_128 60, 21, 1040, CTRL_WR(1, 1)
+    S_LDS_128 64, 21, 2048, CTRL_WR(2, 1)
+    S_LDS_128 68, 21, 2064, CTRL_WR(2, 1)
+    S_LDS_128 72, 21, 3072, CTRL_WR(3, 1)
+    S_LDS_128 76, 21, 3088, CTRL_WR(3, 1)
+    S_FADD_R 48, 48, 56, CTRL_WAIT(3, 1)
+    S_FADD_R 49, 49, 57, CTRL_ALU(1)
+    S_FADD_R 50, 50, 58, CTRL_ALU(1)
+    S_FADD_R 51, 51, 59, CTRL_ALU(1)
+    S_FADD_R 52, 52, 60, CTRL_ALU(1)
+    S_FADD_R 53, 53, 61, CTRL_ALU(1)
+    S_FADD_R 54, 54, 62, CTRL_ALU(1)
+    S_FADD_R 55, 55, 63, CTRL_ALU(1)
+    S_FADD_R 48, 48, 64, CTRL_WAIT(4, 1)
+    S_FADD_R 49, 49, 65, CTRL_ALU(1)
+    S_FADD_R 50, 50, 66, CTRL_ALU(1)
+    S_FADD_R 51, 51, 67, CTRL_ALU(1)
+    S_FADD_R 52, 52, 68, CTRL_ALU(1)
+    S_FADD_R 53, 53, 69, CTRL_ALU(1)
+    S_FADD_R 54, 54, 70, CTRL_ALU(1)
+    S_FADD_R 55, 55, 71, CTRL_ALU(1)
+    S_FADD_R 48, 48, 72, CTRL_WAIT(8, 1)
+    S_FADD_R 49, 49, 73, CTRL_ALU(1)
+    S_FADD_R 50, 50, 74, CTRL_ALU(1)
+    S_FADD_R 51, 51, 75, CTRL_ALU(1)
+    S_FADD_R 52, 52, 76, CTRL_ALU(1)
+    S_FADD_R 53, 53, 77, CTRL_ALU(1)
+    S_FADD_R 54, 54, 78, CTRL_ALU(1)
+    S_FADD_R 55, 55, 79, CTRL_ALU(1)
     S_NOP CTRL_ALU(4)
-    S_FMUL_R R48, R48, 205, CTRL_ALU(1)
-    S_FMUL_R R49, R49, 206, CTRL_ALU(1)
-    S_FMUL_R R50, R50, 205, CTRL_ALU(1)
-    S_FMUL_R R51, R51, 206, CTRL_ALU(1)
-    S_FMUL_R R52, R52, 207, CTRL_ALU(1)
-    S_FMUL_R R53, R53, 208, CTRL_ALU(1)
-    S_FMUL_R R54, R54, 207, CTRL_ALU(1)
-    S_FMUL_R R55, R55, 208, CTRL_ALU(1)
+    S_FMUL_R R48, R48, 160, CTRL_ALU(1)
+    S_FMUL_R R49, R49, 161, CTRL_ALU(1)
+    S_FMUL_R R50, R50, 160, CTRL_ALU(1)
+    S_FMUL_R R51, R51, 161, CTRL_ALU(1)
+    S_FMUL_R R52, R52, 162, CTRL_ALU(1)
+    S_FMUL_R R53, R53, 163, CTRL_ALU(1)
+    S_FMUL_R R54, R54, 162, CTRL_ALU(1)
+    S_FMUL_R R55, R55, 163, CTRL_ALU(1)
     S_BRA .scores, PRED_NP4, CTRL_ALU(5)
     %assign _i 0
     %rep 8
@@ -579,8 +580,8 @@ KERNEL k_flash256_q
         %endrep
         %assign _j 0
         %rep 8
-            S_FMUL_R (160+4*_j+2*_r), (160+4*_j+2*_r), R58, CTRL_WAIT((_j==0)*16, 1)
-            S_FMUL_R (161+4*_j+2*_r), (161+4*_j+2*_r), R58, CTRL_ALU(1)
+            S_FMUL_R (112+4*_j+2*_r), (112+4*_j+2*_r), R58, CTRL_WAIT((_j==0)*16, 1)
+            S_FMUL_R (113+4*_j+2*_r), (113+4*_j+2*_r), R58, CTRL_ALU(1)
             %assign _j _j+1
         %endrep
         S_FADD_R R56, (48+2*_r), (49+2*_r), CTRL_WAIT(3, 1)
@@ -605,27 +606,27 @@ KERNEL k_flash256_q
     %endrep
     %assign _i 0
     %rep 8
-        S_HMMA_16816_F32 (160+4*_i), R56, (64+2*_i), (160+4*_i), CTRL_WAIT(((_i&1)==0) << (_i/2), 4)
+        S_HMMA_16816_F32 (112+4*_i), R56, (64+2*_i), (112+4*_i), CTRL_WAIT(((_i&1)==0) << (_i/2), 4)
         %assign _i _i+1
     %endrep
     S_IMAD_WIDE_U32_I R14, R7, 16, R14, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I R16, R7, 16, R16, CTRL_ALU(1)
     %assign _i 0
     %rep 4
-        S_IMAD_WIDE_U32_I (192+2*_i), R7, 16, (192+2*_i), CTRL_ALU(1)
+        S_IMAD_WIDE_U32_I (144+2*_i), R7, 16, (144+2*_i), CTRL_ALU(1)
         %assign _i _i+1
     %endrep
     S_IMAD_WIDE_U32_I R80, R19, 16, R80, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I R82, R19, 16, R82, CTRL_ALU(1)
     S_NOP CTRL_ALU(6)
-    S_LDG_E 84, R14, 0, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 85, R16, 0, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 86, R14, 16, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 87, R16, 16, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 88, R14, 32, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 210, R16, 32, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 211, R14, 48, CTRL_WR(0, 1), PRED_NP4
-    S_LDG_E 220, R16, 48, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 60, R14, 0, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 61, R16, 0, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 62, R14, 16, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 63, R16, 16, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 92, R14, 32, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 93, R16, 32, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 94, R14, 48, CTRL_WR(0, 1), PRED_NP4
+    S_LDG_E 95, R16, 48, CTRL_WR(0, 1), PRED_NP4
     S_IADD3_I R38, R38, 16, RZ, CTRL_ALU(6)
     S_BRA .tile, PRED_NP4, CTRL_ALU(5)
     S_MUFU MUFU_RCP, R42, R42, CTRL_WR(0, 1)
@@ -650,7 +651,7 @@ KERNEL k_flash256_q
         %assign _j 0
         %rep 4
             S_FMUL_R (68+_j), (68+_j), (42+(_j/2)), CTRL_WAIT(1<<_j, 4)
-            S_FMUL_R (68+_j), (68+_j), (160+_i*4+_j), CTRL_ALU(6)
+            S_FMUL_R (68+_j), (68+_j), (112+_i*4+_j), CTRL_ALU(6)
             %assign _j _j+1
         %endrep
         S_STG_E_64 R22, (_i*32), R68, CTRL_RD(5, 1)
